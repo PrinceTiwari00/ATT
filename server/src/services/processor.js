@@ -16,22 +16,11 @@ const { evaluateDay } = require('../utils/attendanceLogic');
 const { todayStr } = require('../zk/deviceContract');
 const { todayKey, eachDay, addDays } = require('../lib/localDate');
 const { readCalendar, isWorkingDate, isTeacherExpectedDate } = require('./calendar');
-
-function getDefaultShift(db) {
-  return (
-    db.prepare('SELECT * FROM shifts WHERE is_default = 1').get() ||
-    db.prepare('SELECT * FROM shifts ORDER BY id LIMIT 1').get() ||
-    null
-  );
-}
-
-function resolveShift(db, teacher) {
-  if (teacher.shift_id) {
-    const s = db.prepare('SELECT * FROM shifts WHERE id = ?').get(teacher.shift_id);
-    if (s) return s;
-  }
-  return getDefaultShift(db);
-}
+const {
+  getDefaultShift,
+  resolveShift,
+  resolveShiftDetails,
+} = require('./shiftCalendar');
 
 /**
  * Recompute one (teacher, date) — the atomic unit of the engine.
@@ -52,7 +41,8 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
     .all(teacherId, workDate)
     .map((r) => r.punch_time);
 
-  const shift = resolveShift(db, teacher);
+  const shiftDetails = resolveShiftDetails(db, teacher, workDate);
+  const shift = shiftDetails.shift;
   /*
    * Only a day the person is actually due for is governed by the shift window.
    * Anything else — a Mon/Wed/Fri teacher who came in on a Tuesday, anyone
@@ -64,11 +54,16 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
 
   db.prepare(
     `INSERT INTO processed_attendance
-       (teacher_id, work_date, shift_id, check_in, check_out, punch_count,
+       (teacher_id, work_date, shift_id, shift_name, shift_start_time, shift_end_time,
+        shift_grace_period_minutes, check_in, check_out, punch_count,
         late_minutes, early_minutes, work_minutes, status, computed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
      ON CONFLICT (teacher_id, work_date) DO UPDATE SET
        shift_id      = excluded.shift_id,
+       shift_name    = excluded.shift_name,
+       shift_start_time = excluded.shift_start_time,
+       shift_end_time = excluded.shift_end_time,
+       shift_grace_period_minutes = excluded.shift_grace_period_minutes,
        check_in      = excluded.check_in,
        check_out     = excluded.check_out,
        punch_count   = excluded.punch_count,
@@ -81,6 +76,10 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
     teacherId,
     workDate,
     shift ? shift.id : null,
+    shift ? shift.name : null,
+    shift ? shift.start_time : null,
+    shift ? shift.end_time : null,
+    shift ? shift.grace_period_minutes : null,
     result.checkIn,
     result.checkOut,
     result.punchCount,
@@ -90,6 +89,32 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
     result.status
   );
   return result;
+}
+
+/**
+ * Recompute only the requested teacher/date when a calendar write explicitly
+ * affects it.  Unlike recomputeDate(), this never touches another teacher's
+ * processed row.  Zero-punch rows outside the person's pattern are removed.
+ */
+function recomputeTeacherSchedule(teacherId, workDate, calendar = readCalendar()) {
+  // Schedule edits are forward-looking even if a caller accidentally supplies
+  // a historical date; processed attendance is never rebuilt by this helper.
+  if (workDate < todayKey()) return false;
+  const db = getDb();
+  const teacher = db.prepare('SELECT * FROM teachers WHERE id = ?').get(teacherId);
+  if (!teacher) return false;
+  const punched = db.prepare(
+    'SELECT 1 FROM attendance_logs WHERE teacher_id = ? AND substr(punch_time, 1, 10) = ? LIMIT 1'
+  ).get(teacherId, workDate);
+  const expected = teacher.status === 'active' && isTeacherExpectedDate(teacher, workDate, calendar);
+  if (expected || punched) {
+    recomputeTeacherDate(teacherId, workDate, calendar);
+    return true;
+  }
+  db.prepare(
+    'DELETE FROM processed_attendance WHERE teacher_id = ? AND work_date = ? AND punch_count = 0'
+  ).run(teacherId, workDate);
+  return false;
 }
 
 /** Active teachers that really have raw punches on a date. */
@@ -319,11 +344,13 @@ function dateNeedsRebuild(db, dateKey, calendar, roster, knownPunched) {
 module.exports = {
   DEFAULT_ENSURE_DAYS,
   recomputeTeacherDate,
+  recomputeTeacherSchedule,
   recomputeDate,
   recomputeRange,
   ensureProcessed,
   adoptOrphanPunches,
   adoptAndRecompute,
   resolveShift,
+  resolveShiftDetails,
   getDefaultShift,
 };

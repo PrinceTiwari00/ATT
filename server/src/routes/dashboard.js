@@ -60,7 +60,8 @@ router.get('/summary', (req, res) => {
 
   const lateList = db
     .prepare(
-      `SELECT t.full_name, t.department, p.check_in, p.late_minutes, s.start_time
+      `SELECT t.full_name, t.department, p.check_in, p.late_minutes,
+              COALESCE(p.shift_start_time, s.start_time) AS start_time
        FROM processed_attendance p
        JOIN teachers t ON t.id = p.teacher_id
        LEFT JOIN shifts s ON s.id = p.shift_id
@@ -71,7 +72,8 @@ router.get('/summary', (req, res) => {
 
   const earlyList = db
     .prepare(
-      `SELECT t.full_name, t.department, p.check_out, p.early_minutes, s.end_time
+      `SELECT t.full_name, t.department, p.check_out, p.early_minutes,
+              COALESCE(p.shift_end_time, s.end_time) AS end_time
        FROM processed_attendance p
        JOIN teachers t ON t.id = p.teacher_id
        LEFT JOIN shifts s ON s.id = p.shift_id

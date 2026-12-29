@@ -33,6 +33,10 @@ body {
          focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20;
 }
 
+.form-label {
+  @apply mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-slate-400;
+}
+
 .btn, .btn-primary, .btn-ghost, .btn-danger, .btn-success {
   @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold
          transition active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none select-none cursor-pointer;

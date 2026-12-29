@@ -220,7 +220,7 @@ export default function Teachers() {
         open={modal.open}
         onClose={() => setModal({ open: false, form: EMPTY_FORM, editing: null })}
         title={modal.editing ? `Edit — ${modal.editing.full_name}` : 'New Teacher / Staff'}
-        subtitle={modal.editing ? 'Changes sync to attendance immediately' : 'ZK User ID must equal the fingerprint enrollment ID on the device'}
+        subtitle={modal.editing ? 'Profile fallback changes apply from today; dated assignments and historical dates stay intact' : 'ZK User ID must equal the fingerprint enrollment ID on the device'}
       >
         <form onSubmit={save} className="grid grid-cols-2 gap-3">
           <FormField label="ZKTeco User ID *" className="col-span-1">

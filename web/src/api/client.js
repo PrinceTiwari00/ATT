@@ -85,6 +85,12 @@ export const api = {
   createShift: (data) => request(`/shifts`, { method: 'POST', body: JSON.stringify(data) }),
   updateShift: (id, data) => request(`/shifts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteShift: (id) => request(`/shifts/${id}`, { method: 'DELETE' }),
+  shiftCalendar: (from, to, teacherId) =>
+    request(`/shifts/calendar?${new URLSearchParams({ from, to, teacher_id: teacherId })}`),
+  previewShiftRange: (data) => request(`/shifts/range/preview`, { method: 'POST', body: JSON.stringify(data) }),
+  assignShiftRange: (data) => request(`/shifts/range`, { method: 'PUT', body: JSON.stringify(data) }),
+  previewShiftOverrides: (data) => request(`/shifts/overrides/preview`, { method: 'POST', body: JSON.stringify(data) }),
+  setShiftOverrides: (data) => request(`/shifts/overrides`, { method: 'PUT', body: JSON.stringify(data) }),
 
   // school calendar
   calendar: () => request(`/calendar`),

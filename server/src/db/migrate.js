@@ -151,6 +151,64 @@ const MIGRATIONS = [
       ALTER TABLE teachers ADD COLUMN working_days TEXT;   -- e.g. '[1,3,5]' | NULL
     `,
   },
+  {
+    id: 5,
+    name: 'teacher-shift-calendar',
+    sql: `
+      -- Dated roster layers.  A teacher/date can have one row of each type;
+      -- resolution is override -> secondary -> default -> legacy profile.
+      CREATE TABLE teacher_daily_shifts (
+        id                         INTEGER PRIMARY KEY AUTOINCREMENT,
+        teacher_id                 INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+        date                       TEXT    NOT NULL,          -- YYYY-MM-DD
+        shift_id                   INTEGER REFERENCES shifts(id) ON DELETE SET NULL,
+        shift_type                 TEXT    NOT NULL
+                                   CHECK (shift_type IN ('default', 'secondary', 'override')),
+        override_reason            TEXT,
+        note                       TEXT,
+        -- Snapshots keep historical attendance/reports stable even when a
+        -- shift definition is edited later.  New rows always populate these.
+        shift_name                 TEXT,
+        shift_start_time           TEXT,
+        shift_end_time             TEXT,
+        shift_grace_period_minutes INTEGER,
+        created_at                 TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        updated_at                 TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        UNIQUE (teacher_id, date, shift_type)
+      );
+      CREATE INDEX idx_teacher_daily_shift_date
+        ON teacher_daily_shifts(teacher_id, date);
+      CREATE INDEX idx_teacher_daily_shift_lookup
+        ON teacher_daily_shifts(date, shift_type);
+
+      -- processed_attendance already stores the shift ID used at processing
+      -- time.  Add the definition snapshot as well, rather than joining back
+      -- to a mutable shifts row forever.
+      ALTER TABLE processed_attendance ADD COLUMN shift_name TEXT;
+      ALTER TABLE processed_attendance ADD COLUMN shift_start_time TEXT;
+      ALTER TABLE processed_attendance ADD COLUMN shift_end_time TEXT;
+      ALTER TABLE processed_attendance ADD COLUMN shift_grace_period_minutes INTEGER;
+
+      UPDATE processed_attendance
+         SET shift_name = (SELECT name FROM shifts WHERE shifts.id = processed_attendance.shift_id),
+             shift_start_time = (SELECT start_time FROM shifts WHERE shifts.id = processed_attendance.shift_id),
+             shift_end_time = (SELECT end_time FROM shifts WHERE shifts.id = processed_attendance.shift_id),
+             shift_grace_period_minutes = (SELECT grace_period_minutes FROM shifts WHERE shifts.id = processed_attendance.shift_id);
+
+      -- Preserve the shift already recorded in existing processed history as
+      -- a dated default before any new calendar rules are introduced.
+      INSERT OR IGNORE INTO teacher_daily_shifts
+        (teacher_id, date, shift_id, shift_type, shift_name, shift_start_time,
+         shift_end_time, shift_grace_period_minutes, created_at, updated_at)
+      SELECT p.teacher_id, p.work_date, p.shift_id, 'default',
+             (SELECT name FROM shifts WHERE shifts.id = p.shift_id),
+             (SELECT start_time FROM shifts WHERE shifts.id = p.shift_id),
+             (SELECT end_time FROM shifts WHERE shifts.id = p.shift_id),
+             (SELECT grace_period_minutes FROM shifts WHERE shifts.id = p.shift_id),
+             datetime('now', 'localtime'), datetime('now', 'localtime')
+      FROM processed_attendance p;
+    `,
+  },
 ];
 
 function migrate() {
@@ -163,18 +221,28 @@ function migrate() {
   const applied = new Set(
     db.prepare('SELECT id FROM _migrations').all().map((r) => r.id)
   );
+  const newlyApplied = new Set();
   for (const m of MIGRATIONS) {
     if (applied.has(m.id)) continue;
     db.exec('BEGIN');
     try {
       db.exec(m.sql);
       db.prepare('INSERT INTO _migrations (id, name) VALUES (?, ?)').run(m.id, m.name);
+      newlyApplied.add(m.id);
       db.exec('COMMIT');
       console.log(`[db] migration applied: #${m.id} ${m.name}`);
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  // Migration #5 preserves processed rows and, once during the upgrade, pins
+  // the legacy fallback for older dates which have not been materialized yet.
+  // Do not run this backfill on every startup or after routine schedule edits.
+  if (newlyApplied.has(5)) {
+    // Lazy require avoids a module cycle while the schema is being initialized.
+    require('../services/shiftCalendar').materializeLegacyHistory(db);
   }
 }
 

@@ -247,7 +247,9 @@ function compute(period, { withRecords = false } = {}) {
   const processed = asOf ? db.prepare(
     `SELECT p.teacher_id, p.work_date, p.check_in, p.check_out, p.punch_count,
             p.late_minutes, p.early_minutes, p.work_minutes, p.status,
-            s.name AS shift_name, s.start_time AS shift_start, s.end_time AS shift_end
+            COALESCE(p.shift_name, s.name) AS shift_name,
+            COALESCE(p.shift_start_time, s.start_time) AS shift_start,
+            COALESCE(p.shift_end_time, s.end_time) AS shift_end
      FROM processed_attendance p
      JOIN teachers t ON t.id = p.teacher_id
      LEFT JOIN shifts s ON s.id = p.shift_id
