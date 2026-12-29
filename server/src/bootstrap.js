@@ -20,6 +20,10 @@
 const path = require('path');
 const fs = require('fs');
 const express = require('express');
+// Express 4 does not forward rejected async route handlers to its error
+// middleware. Without this patch, one failed request becomes an unhandled
+// rejection and terminates the attendance engine (the desktop white screen).
+require('express-async-errors');
 const cors = require('cors');
 
 const config = require('./config');
