@@ -127,7 +127,9 @@ function spawnBackend({ runtime, serverEntry, env, cwd, log, onExit }) {
   pipe(child.stdout, 'info');
   pipe(child.stderr, 'warn');
 
-  child.once('exit', (code, signal) => onExit?.(code, signal));
+  // Wait for stdio to close as well as the process exit so the conflict
+  // payload printed immediately before process.exit(3) reaches the supervisor.
+  child.once('close', (code, signal) => onExit?.(code, signal));
   child.once('error', (err) => log('error', `backend spawn error: ${err.message}`));
 
   const kill = () => {
