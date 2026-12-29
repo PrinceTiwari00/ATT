@@ -136,11 +136,12 @@ test('a real child exit during spawn attaches instead of waiting for health time
 });
 
 test('exit code 3 uses the healthy conflict payload printed by the child', async (t) => {
-  const paths = makePaths(t, 4000);
+  const health = await makeHealthServer(t);
+  const paths = makePaths(t, health.port);
   const conflict = {
     pid: 1256,
-    port: 4999,
-    url: 'http://127.0.0.1:4999',
+    port: health.port,
+    url: health.url,
     token: 'test-token',
     mode: 'service',
     stale: false,
@@ -160,6 +161,28 @@ test('exit code 3 uses the healthy conflict payload printed by the child', async
   assert.equal(info.attached, true);
   assert.equal(backend.state, 'online');
   assert.ok(!lines.some((line) => line.includes('test-token')), 'desktop logs must redact local tokens');
+});
+
+test('exit code 3 rejects a stale conflict payload instead of opening a dead UI', async (t) => {
+  const paths = makePaths(t, 4000);
+  const conflict = {
+    pid: 1256,
+    port: 4999,
+    url: 'http://127.0.0.1:4999',
+    token: 'stale-token',
+    mode: 'service',
+    stale: false,
+    health: JSON.stringify({ ok: true, version: '1.0.1', packaged: true }),
+  };
+  fs.writeFileSync(paths.serverEntry, `
+    const info = ${JSON.stringify(conflict)};
+    process.stderr.write('[att] existing instance: ' + JSON.stringify(info) + '\\n', () => process.exit(3));
+  `);
+  const backend = makeBackend(paths);
+
+  await assert.rejects(() => backend.spawn(), /API is not reachable/);
+  assert.equal(backend.state, 'failed');
+  assert.equal(backend.restartTimer, null);
 });
 
 test('a real instance-lock exit rejects without emitting an unhandled error event', async (t) => {

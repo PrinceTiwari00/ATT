@@ -21,6 +21,7 @@ const { resolvePaths } = require('./paths');
 const { resolveRuntime } = require('./runtime');
 const { Backend } = require('./backend');
 const { createTray } = require('./tray');
+const { loadWindow, parseWindowUrl } = require('./windowLoader');
 const service = require('./service');
 
 const APP_NAME = 'ATT Attendance';
@@ -140,7 +141,8 @@ function closeSplash() {
 
 /* ── main window ───────────────────────────────────────────────────────── */
 
-function createMainWindow(url) {
+async function createMainWindow(url) {
+  const target = parseWindowUrl(url);
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -168,18 +170,44 @@ function createMainWindow(url) {
     return { action: 'deny' };
   });
 
-  mainWindow.webContents.on('will-navigate', (event, target) => {
-    const allowed = target.startsWith(url) || target.startsWith('http://127.0.0.1') || target.startsWith('http://localhost');
+  mainWindow.webContents.on('will-navigate', (event, destination) => {
+    const allowed = destination.startsWith(target) || destination.startsWith('http://127.0.0.1') || destination.startsWith('http://localhost');
     if (!allowed) {
       event.preventDefault();
-      if (/^https?:\/\//i.test(target)) shell.openExternal(target);
+      if (/^https?:\/\//i.test(destination)) shell.openExternal(destination);
     }
   });
 
-  mainWindow.once('ready-to-show', () => {
+  // Network failures and renderer crashes otherwise look like a silent white
+  // window in a packaged install. Keep them in desktop.log for support.
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return; // -3: the load was intentionally cancelled.
+    log('error', `window load failed (${errorCode} ${errorDescription}): ${validatedURL}`);
+  });
+  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    // Electron 44 supplies a details object; older releases supply arguments.
+    const details = event && typeof event.level === 'string' ? event : null;
+    const numericLevel = details
+      ? ({ debug: 0, info: 1, warning: 2, error: 3 })[details.level] ?? 0
+      : level;
+    const text = details ? details.message : message;
+    const lineNumber = details ? details.lineNumber : line;
+    const source = details ? details.sourceId : sourceId;
+    if (numericLevel >= 2) log('error', `renderer: ${text} (${source}:${lineNumber})`);
+  });
+  mainWindow.webContents.on('render-process-gone', (event, details) => {
+    log('error', `renderer process gone: ${details?.reason || 'unknown'} (exit ${details?.exitCode ?? 'unknown'})`);
+  });
+
+  let loaded = false;
+  let revealed = false;
+  const reveal = () => {
+    if (!loaded || revealed || !mainWindow || mainWindow.isDestroyed()) return;
+    revealed = true;
     closeSplash();
     if (!startHidden) mainWindow.show();
-  });
+  };
+  mainWindow.once('ready-to-show', reveal);
 
   mainWindow.on('close', (event) => {
     if (quitting) return;
@@ -198,7 +226,16 @@ function createMainWindow(url) {
     mainWindow = null;
   });
 
-  mainWindow.loadURL(url);
+  try {
+    await loadWindow(mainWindow, target);
+    loaded = true;
+    reveal();
+  } catch (err) {
+    // Do not leave a hidden/blank BrowserWindow behind after a failed load.
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    mainWindow = null;
+    throw err;
+  }
   return mainWindow;
 }
 
@@ -484,7 +521,8 @@ async function boot() {
   try {
     runtimeInfo = await backend.start();
     if (quitting) return;
-    localToken = runtimeInfo?.token || '';
+    if (!runtimeInfo?.url) throw new Error('The attendance engine did not provide a usable interface URL.');
+    localToken = runtimeInfo.token || '';
     log('info', `backend online at ${runtimeInfo.url} (mode ${runtimeInfo.mode}, attached=${Boolean(runtimeInfo.attached)})`);
   } catch (err) {
     log('error', `backend start failed: ${err.message}`);
@@ -506,7 +544,28 @@ async function boot() {
     return;
   }
 
-  createMainWindow(runtimeInfo.url);
+  try {
+    await createMainWindow(runtimeInfo.url);
+  } catch (err) {
+    log('error', `window load failed: ${err.stack || err.message}`);
+    closeSplash();
+    try {
+      await backend.stop();
+    } catch (stopErr) {
+      log('warn', `could not stop backend after window failure: ${stopErr.message}`);
+    }
+    const { response } = await dialog.showMessageBox({
+      type: 'error',
+      title: `${APP_NAME} could not open`,
+      message: 'The desktop interface could not be loaded.',
+      detail: `${err.message}\n\nBackend log: ${paths.serverLog}\nDesktop log: ${paths.desktopLog}`,
+      buttons: ['Open log folder', 'Quit'],
+      defaultId: 0,
+    });
+    if (response === 0) await shell.openPath(paths.logDir);
+    app.quit();
+    return;
+  }
   tray = createTray({
     assetsDir: path.join(paths.payloadDir, 'assets'),
     backend,

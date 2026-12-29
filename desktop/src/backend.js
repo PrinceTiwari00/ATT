@@ -469,10 +469,15 @@ class Backend extends EventEmitter {
     if (code === 3) {
       // Exit 3 means another instance owns this ATT home. It is never a reason
       // to restart: attach when healthy, otherwise show the real problem.
-      // The child already completed a health check before reporting this
-      // conflict. Use that result directly; a second probe from the desktop
-      // can fail on Windows even when the child just received HTTP 200.
-      let info = conflict?.fromBackendCheck ? conflict : null;
+      // The conflict payload is a hint from the child, not proof that this
+      // desktop can open the UI. Re-check the exact URL from this process:
+      // attaching to a stale record would make loadURL() open a dead endpoint
+      // and can leave a blank window.
+      let info = null;
+      if (conflict?.fromBackendCheck) {
+        const current = await httpJson(`${conflict.url.replace(/\/$/, '')}/api/health`, 2000);
+        if (isAttHealth(current)) info = conflict;
+      }
       if (!info) info = await this.findRunning({ forceHealth: true }) || await this.findHealthyPreferred();
       if (info) return this.attach(info, `Attached to the existing ATT backend at ${info.url}`);
       const recorded = readRuntimeInfo(this.paths);
