@@ -24,7 +24,7 @@ function makePaths(t, port) {
   };
 }
 
-async function makeHealthServer(t, status = 200) {
+async function makeHealthServer(t, status = 200, healthOverrides = {}) {
   const server = http.createServer((req, res) => {
     if (req.url !== '/api/health') {
       res.writeHead(404).end();
@@ -32,7 +32,7 @@ async function makeHealthServer(t, status = 200) {
     }
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(status === 200
-      ? { ok: true, ts: Date.now(), version: '1.0.1', packaged: true, mode: 'real' }
+      ? { ok: true, ts: Date.now(), version: '1.0.1', packaged: true, mode: 'real', ...healthOverrides }
       : { ok: false }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -192,6 +192,37 @@ test('exit code 3 rejects a stale conflict payload instead of opening a dead UI'
   await assert.rejects(() => backend.spawn(), /API is not reachable/);
   assert.equal(backend.state, 'failed');
   assert.equal(backend.restartTimer, null);
+});
+
+test('exit code 3 rechecks the conflict identity before attaching', async (t) => {
+  const health = await makeHealthServer(t, 200, { pid: 8752, instanceId: 'new-instance' });
+  const paths = makePaths(t, health.port);
+  const conflict = {
+    pid: 1256,
+    instanceId: 'old-instance',
+    port: health.port,
+    url: health.url,
+    token: 'stale-token',
+    mode: 'service',
+    stale: false,
+    health: JSON.stringify({
+      ok: true,
+      version: '1.0.1',
+      packaged: true,
+      pid: 1256,
+      instanceId: 'old-instance',
+    }),
+  };
+  fs.writeFileSync(paths.runtimeFile, JSON.stringify(conflict));
+  fs.writeFileSync(paths.serverEntry, `
+    const info = ${JSON.stringify(conflict)};
+    process.stderr.write('[att] existing instance: ' + JSON.stringify(info) + '\\n', () => process.exit(3));
+  `);
+  const backend = makeBackend(paths);
+
+  await assert.rejects(() => backend.spawn(), /API is not reachable/);
+  assert.equal(backend.state, 'failed');
+  assert.equal(backend.info, null);
 });
 
 test('a real instance-lock exit rejects without emitting an unhandled error event', async (t) => {

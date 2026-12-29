@@ -485,7 +485,7 @@ class Backend extends EventEmitter {
       let info = null;
       if (conflict?.fromBackendCheck) {
         const current = await httpJson(`${conflict.url.replace(/\/$/, '')}/api/health`, 2000);
-        if (isAttHealth(current)) info = conflict;
+        if (isAttHealth(current) && healthMatchesInstance(conflict, current.data)) info = conflict;
       }
       if (!info) info = await this.findRunning({ forceHealth: true }) || await this.findHealthyPreferred();
       if (info) return this.attach(info, `Attached to the existing ATT backend at ${info.url}`);
