@@ -15,12 +15,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import esbuild from 'esbuild';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(here, '..');
 const repoRoot = path.resolve(desktopRoot, '..');
 const payloadDir = path.join(desktopRoot, 'dist', 'payload');
+
+// Do not let an --ignore-scripts install silently produce a vulnerable bundle.
+// This is idempotent and also covers a clean CI checkout.
+const require = createRequire(import.meta.url);
+require(path.join(repoRoot, 'server', 'scripts', 'patch-node-zklib.cjs'));
 
 const version = JSON.parse(fs.readFileSync(path.join(repoRoot, 'server', 'package.json'), 'utf8')).version;
 

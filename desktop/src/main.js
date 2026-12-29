@@ -483,6 +483,7 @@ async function boot() {
 
   try {
     runtimeInfo = await backend.start();
+    if (quitting) return;
     localToken = runtimeInfo?.token || '';
     log('info', `backend online at ${runtimeInfo.url} (mode ${runtimeInfo.mode}, attached=${Boolean(runtimeInfo.attached)})`);
   } catch (err) {
