@@ -14,24 +14,13 @@
 const { getDb } = require('../db/connection');
 const { evaluateDay } = require('../utils/attendanceLogic');
 const { todayStr } = require('../zk/deviceContract');
-const { todayKey, eachDay } = require('../lib/localDate');
+const { todayKey, eachDay, addDays } = require('../lib/localDate');
 const { readCalendar, isWorkingDate, isTeacherExpectedDate } = require('./calendar');
-
-function getDefaultShift(db) {
-  return (
-    db.prepare('SELECT * FROM shifts WHERE is_default = 1').get() ||
-    db.prepare('SELECT * FROM shifts ORDER BY id LIMIT 1').get() ||
-    null
-  );
-}
-
-function resolveShift(db, teacher) {
-  if (teacher.shift_id) {
-    const s = db.prepare('SELECT * FROM shifts WHERE id = ?').get(teacher.shift_id);
-    if (s) return s;
-  }
-  return getDefaultShift(db);
-}
+const {
+  getDefaultShift,
+  resolveShift,
+  resolveShiftDetails,
+} = require('./shiftCalendar');
 
 /**
  * Recompute one (teacher, date) — the atomic unit of the engine.
@@ -52,7 +41,8 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
     .all(teacherId, workDate)
     .map((r) => r.punch_time);
 
-  const shift = resolveShift(db, teacher);
+  const shiftDetails = resolveShiftDetails(db, teacher, workDate);
+  const shift = shiftDetails.shift;
   /*
    * Only a day the person is actually due for is governed by the shift window.
    * Anything else — a Mon/Wed/Fri teacher who came in on a Tuesday, anyone
@@ -64,11 +54,16 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
 
   db.prepare(
     `INSERT INTO processed_attendance
-       (teacher_id, work_date, shift_id, check_in, check_out, punch_count,
+       (teacher_id, work_date, shift_id, shift_name, shift_start_time, shift_end_time,
+        shift_grace_period_minutes, check_in, check_out, punch_count,
         late_minutes, early_minutes, work_minutes, status, computed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
      ON CONFLICT (teacher_id, work_date) DO UPDATE SET
        shift_id      = excluded.shift_id,
+       shift_name    = excluded.shift_name,
+       shift_start_time = excluded.shift_start_time,
+       shift_end_time = excluded.shift_end_time,
+       shift_grace_period_minutes = excluded.shift_grace_period_minutes,
        check_in      = excluded.check_in,
        check_out     = excluded.check_out,
        punch_count   = excluded.punch_count,
@@ -81,6 +76,10 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
     teacherId,
     workDate,
     shift ? shift.id : null,
+    shift ? shift.name : null,
+    shift ? shift.start_time : null,
+    shift ? shift.end_time : null,
+    shift ? shift.grace_period_minutes : null,
     result.checkIn,
     result.checkOut,
     result.punchCount,
@@ -90,6 +89,32 @@ function recomputeTeacherDate(teacherId, workDate, calendar = readCalendar()) {
     result.status
   );
   return result;
+}
+
+/**
+ * Recompute only the requested teacher/date when a calendar write explicitly
+ * affects it.  Unlike recomputeDate(), this never touches another teacher's
+ * processed row.  Zero-punch rows outside the person's pattern are removed.
+ */
+function recomputeTeacherSchedule(teacherId, workDate, calendar = readCalendar()) {
+  // Schedule edits are forward-looking even if a caller accidentally supplies
+  // a historical date; processed attendance is never rebuilt by this helper.
+  if (workDate < todayKey()) return false;
+  const db = getDb();
+  const teacher = db.prepare('SELECT * FROM teachers WHERE id = ?').get(teacherId);
+  if (!teacher) return false;
+  const punched = db.prepare(
+    'SELECT 1 FROM attendance_logs WHERE teacher_id = ? AND substr(punch_time, 1, 10) = ? LIMIT 1'
+  ).get(teacherId, workDate);
+  const expected = teacher.status === 'active' && isTeacherExpectedDate(teacher, workDate, calendar);
+  if (expected || punched) {
+    recomputeTeacherDate(teacherId, workDate, calendar);
+    return true;
+  }
+  db.prepare(
+    'DELETE FROM processed_attendance WHERE teacher_id = ? AND work_date = ? AND punch_count = 0'
+  ).run(teacherId, workDate);
+  return false;
 }
 
 /** Active teachers that really have raw punches on a date. */
@@ -104,6 +129,31 @@ function punchedTeacherIds(db, workDate) {
     .map((row) => row.id);
 }
 
+/**
+ * The same answer as punchedTeacherIds() for every day of from..to at once:
+ * Map<'YYYY-MM-DD', Set<teacherId>>. `substr()` on the column defeats the
+ * (teacher_id, punch_time) index, so asking day by day scans the whole punch
+ * table once per day — ruinous for a year-long report. The date-only bounds
+ * below select exactly the punches whose first 10 characters are a day in the
+ * range (whatever separator follows the date), with a single index range scan.
+ */
+function punchedTeacherIdsByDay(db, from, to) {
+  const byDay = new Map();
+  if (from > to) return byDay;
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT substr(l.punch_time, 1, 10) AS day, t.id AS id
+       FROM teachers t JOIN attendance_logs l ON l.teacher_id = t.id
+       WHERE t.status = 'active' AND l.punch_time >= ? AND l.punch_time < ?`
+    )
+    .all(from, addDays(to, 1));
+  for (const { day, id } of rows) {
+    if (!byDay.has(day)) byDay.set(day, new Set());
+    byDay.get(day).add(id);
+  }
+  return byDay;
+}
+
 const ACTIVE_ROSTER_SQL = `SELECT id, employment_type, working_days FROM teachers WHERE status = 'active'`;
 
 /**
@@ -116,11 +166,13 @@ const ACTIVE_ROSTER_SQL = `SELECT id, employment_type, working_days FROM teacher
  * attendance must not vanish), and any stale zero-punch row from an older rule
  * is removed, which makes every pattern/calendar change self-healing on rebuild.
  */
-function recomputeDate(workDate) {
+function recomputeDate(workDate, { punched: knownPunched } = {}) {
   const db = getDb();
   const calendar = readCalendar();
   const teachers = db.prepare(ACTIVE_ROSTER_SQL).all();
-  const punched = new Set(punchedTeacherIds(db, workDate));
+  // `knownPunched` is an optimisation for callers that already looked the whole
+  // range up in one query (ensureProcessed); it must be that day's answer.
+  const punched = knownPunched || new Set(punchedTeacherIds(db, workDate));
 
   // Whole-school closures (weekly off, holiday) never leave an absence behind.
   // Rebuilding from scratch is safe: the loop below re-creates what the personal
@@ -211,23 +263,37 @@ function adoptAndRecompute({ includeToday = false } = {}) {
   return { linked, days: recomputed };
 }
 
+/** Largest window a single view may back-fill: the attendance API's 62-day maximum. */
+const DEFAULT_ENSURE_DAYS = 62;
+
 /**
  * Lazily ensure dates have been processed before serving a view (covers gap
  * days when the service was down). Only backdates ≤ today.
+ *
+ * `maxDays` bounds how many days are examined from `from`. The default matches
+ * the attendance API (62 days — BS months can contain 32 days, so the old
+ * 31-day guard was too short). Callers that legitimately serve longer windows
+ * (the date-range report) must raise it: days past the guard are skipped
+ * silently, which would leave their punches unprocessed — and a report would
+ * then count those days as absences.
  */
-function ensureProcessed(from, to) {
+function ensureProcessed(from, to, { maxDays = DEFAULT_ENSURE_DAYS } = {}) {
   const db = getDb();
   const today = todayKey();
   // day keys are zero-padded YYYY-MM-DD, so string order is calendar order
   const end = to < today ? to : today;
+  if (from > end || maxDays <= 0) return;
   const calendar = readCalendar();
   const roster = db.prepare(ACTIVE_ROSTER_SQL).all();
+  // Who punched on each examined day, fetched once rather than once per day.
+  const cap = addDays(from, maxDays - 1);
+  const punchedByDay = punchedTeacherIdsByDay(db, from, cap < end ? cap : end);
+  const nobody = new Set();
   let guard = 0;
   for (const s of eachDay(from, end)) {
-    // Keep in step with the attendance API's maximum 62-day range (BS months
-    // can contain 32 days, so the old 31-day guard was too short for reports).
-    if (guard++ >= 62) break;
-    if (dateNeedsRebuild(db, s, calendar, roster)) recomputeDate(s);
+    if (guard++ >= maxDays) break;
+    const punched = punchedByDay.get(s) || nobody;
+    if (dateNeedsRebuild(db, s, calendar, roster, punched)) recomputeDate(s, { punched });
   }
 }
 
@@ -244,7 +310,7 @@ function ensureProcessed(from, to) {
  * This replaces the old "one row per active profile" count check, which can
  * never be satisfied once part-timers exist (and would rebuild every view).
  */
-function dateNeedsRebuild(db, dateKey, calendar, roster) {
+function dateNeedsRebuild(db, dateKey, calendar, roster, knownPunched) {
   const rows = db
     .prepare(
       `SELECT p.teacher_id, p.punch_count, t.status AS teacher_status
@@ -253,7 +319,7 @@ function dateNeedsRebuild(db, dateKey, calendar, roster) {
     )
     .all(dateKey);
   const rowOf = new Map(rows.map((row) => [row.teacher_id, row]));
-  const punched = new Set(punchedTeacherIds(db, dateKey));
+  const punched = knownPunched || new Set(punchedTeacherIds(db, dateKey));
 
   for (const teacher of roster) {
     const row = rowOf.get(teacher.id);
@@ -276,12 +342,15 @@ function dateNeedsRebuild(db, dateKey, calendar, roster) {
 }
 
 module.exports = {
+  DEFAULT_ENSURE_DAYS,
   recomputeTeacherDate,
+  recomputeTeacherSchedule,
   recomputeDate,
   recomputeRange,
   ensureProcessed,
   adoptOrphanPunches,
   adoptAndRecompute,
   resolveShift,
+  resolveShiftDetails,
   getDefaultShift,
 };

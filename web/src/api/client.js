@@ -85,6 +85,12 @@ export const api = {
   createShift: (data) => request(`/shifts`, { method: 'POST', body: JSON.stringify(data) }),
   updateShift: (id, data) => request(`/shifts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteShift: (id) => request(`/shifts/${id}`, { method: 'DELETE' }),
+  shiftCalendar: (from, to, teacherId) =>
+    request(`/shifts/calendar?${new URLSearchParams({ from, to, teacher_id: teacherId })}`),
+  previewShiftRange: (data) => request(`/shifts/range/preview`, { method: 'POST', body: JSON.stringify(data) }),
+  assignShiftRange: (data) => request(`/shifts/range`, { method: 'PUT', body: JSON.stringify(data) }),
+  previewShiftOverrides: (data) => request(`/shifts/overrides/preview`, { method: 'POST', body: JSON.stringify(data) }),
+  setShiftOverrides: (data) => request(`/shifts/overrides`, { method: 'PUT', body: JSON.stringify(data) }),
 
   // school calendar
   calendar: () => request(`/calendar`),
@@ -97,8 +103,11 @@ export const api = {
   updateHoliday: (id, data) => request(`/calendar/holidays/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteHoliday: (id) => request(`/calendar/holidays/${id}`, { method: 'DELETE' }),
 
-  // monthly reports
+  // reports — one whole BS month, or any From → To range (Gregorian day keys)
   monthlyReport: (bsYear, bsMonth) => request(`/reports/monthly?${new URLSearchParams({ bsYear, bsMonth })}`),
+  rangeReport: (from, to) => request(`/reports/monthly?${new URLSearchParams({ from, to })}`),
+  // the day-by-day rows behind a range's totals (for the "daily records" download)
+  reportRecords: (from, to) => request(`/reports/records?${new URLSearchParams({ from, to })}`),
 
   // device
   deviceStatus: () => request(`/device/status`),

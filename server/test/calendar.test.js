@@ -111,10 +111,17 @@ test('monthly BS report excludes weekends, named holidays and future workdays fr
     assert.equal(row.nonWorkingDayPunches, 0);
 
     const calendar = readCalendar();
-    const elapsedWorkdays = [...eachDay(data.period.from, data.period.asOf)]
+    // 1 May is a school day and it is still in progress (12:00): nobody who has
+    // not punched yet is marked absent for it, so only the days BEFORE today
+    // are settled. It is reported as pending until the day is over.
+    assert.equal(isWorkingDate(data.period.asOf, calendar), true);
+    const settledWorkdays = [...eachDay(data.period.from, addDays(data.period.asOf, -1))]
       .filter((date) => isWorkingDate(date, calendar)).length;
-    assert.equal(row.workingDays, elapsedWorkdays);
-    assert.equal(row.absentDays, elapsedWorkdays - row.presentDays);
+    assert.equal(row.workingDays, settledWorkdays);
+    assert.equal(row.absentDays, settledWorkdays - row.presentDays);
+    assert.equal(row.pendingDays, 1);
+    assert.equal(data.summary.completedWorkdays, settledWorkdays);
+    assert.equal(data.summary.inProgressWorkdays, 1);
     assert.ok(data.summary.remainingWorkdays > 0);
     assert.equal(data.holidays.length, 2);
     assert.equal(data.summary.lateMinutes, 25);

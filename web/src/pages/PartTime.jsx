@@ -313,6 +313,11 @@ export default function PartTime() {
                         <span className={`font-semibold ${row.numbers.absentDays > 0 ? 'text-rose-600' : 'text-slate-500'}`}>
                           {row.numbers.absentDays}
                         </span>
+                        {row.numbers.pendingDays > 0 && (
+                          <div className="text-[11px] text-amber-600" title="Not counted as absent until the day is over">
+                            {row.numbers.pendingDays} pending today
+                          </div>
+                        )}
                       </>
                     ) : <span className="text-slate-400">—</span>}
                   </td>

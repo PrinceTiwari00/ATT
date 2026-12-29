@@ -81,11 +81,11 @@ function DevicePill() {
 const TITLES = {
   '/dashboard': ['Dashboard', 'Today at a glance'],
   '/attendance': ['Attendance Log', 'Daily punches & statuses · BS and AD dates'],
-  '/reports': ['Monthly Reports', 'Attendance totals by Bikram Sambat month'],
+  '/reports': ['Monthly Reports', 'Attendance totals for any date range · BS and AD'],
   '/calendar': ['Calendar & Holidays', 'Working days and school holidays'],
   '/teachers': ['Teachers & Staff', 'Profiles mapped to ZKTeco enrollment IDs'],
   '/part-time': ['Part-time Staff', 'Personal working days, absences & pay-ready counts'],
-  '/shifts': ['Shifts', 'Schedules & grace periods'],
+  '/shifts': ['Shifts', 'Date-based rosters, overrides & grace periods'],
   '/device': ['Device & Sync', 'ZKTeco link, poller & enrollment'],
   '/connect': ['Connect Device', 'Point this computer at your ZKTeco terminal'],
   '/settings': ['Settings', 'Sync schedule, access, backups and the Windows app'],

@@ -70,9 +70,14 @@ sequenceDiagram
 | Duplicate punches on re-poll | `UNIQUE(zk_user_id, punch_time, punch_type)` + `INSERT OR IGNORE` | `db/migrate.js`, `services/poller.js` |
 | Unknown enrollment IDs punching | Stored with `teacher_id = NULL`, surfaced for import | `routes/device.js` → `/unknown-users` |
 | Service downtime gaps | `ensureProcessed()` lazily back-fills missing days on view | `services/processor.js` |
-| Shift edited after-the-fact | Last-30-days rebuild triggers automatically | `routes/shifts.js`, `routes/teachers.js` |
-| Part-time pattern changed | Same last-30-days rebuild; stale absence rows are dropped on every rebuild | `routes/teachers.js`, `services/processor.js` |
+| Shift edited after-the-fact | Dated assignments + shift snapshots preserve history; only today/future assignments are refreshed | `services/shiftCalendar.js`, `routes/shifts.js`, `routes/teachers.js` |
+| Part-time pattern changed | Forward-looking rebuild of today only; historical attendance is not recalculated | `routes/teachers.js`, `services/processor.js` |
 | Absence count per person, not per school | `isTeacherExpectedDate` gates ledger rows, dashboard & reports | `services/calendar.js` |
+| Report for any From → To range, totals and daily records that reconcile | One classification of every (person, day) — present / absent / pending / upcoming / off-day work — feeds the per-person totals, the school summary and `/records`; ranges ≤ 366 days, 422 otherwise | `services/reports.js`, `routes/reports.js` |
+| Report run while today is still in progress | Today is *pending*, never absent; early departure & overtime wait for the last punch (day over); lateness counts at once | `services/reports.js` → `classifyDay` |
+| Year-long range slower than the 62-day view guard | `ensureProcessed(from, to, { maxDays })` is lifted for reports and finds "who punched when" with one index range scan instead of one table scan per day | `services/processor.js` |
+| A formatted Excel report in the school's own layout, with charts, and no clean-up after download | `GET /reports/monthly` also returns `school.name` (Settings → School). The browser builds the .xlsx from the report on screen: `reportXlsx.js` lays out the *Attendance* sheet (3 title lines, 12 columns, A–Z, no totals row) and the *Charts* sheet (formula totals + 3 charts); `lib/xlsx/` is a dependency-free OOXML writer (cells, styles, merges, print setup, charts, ZIP). Names are text cells, never formulas | `web/src/lib/reportXlsx.js`, `web/src/lib/xlsx/*`, `server/src/routes/reports.js`, `server/src/settings.js` |
+| Date outside the supported BS table | `adToBs` returns `null` for dates outside 1 Baisakh 2000 – Chaitra 2090 BS instead of a wrapped, wrong BS date | `lib/nepaliDate.js` |
 | Two ATT processes on one PC | `<ATT_HOME>/runtime.json` lock; second start exits 3, shell attaches | `services/instance.js` |
 | Device moved / re-IP'd | Live reconfigure + LAN discovery from the Connect wizard | `zk/manager.js` · `net/diagnostics.js` |
 
@@ -86,6 +91,22 @@ BS month/day definitions) and `calendar_day_overrides` (single-date exceptions
 set from the calendar grid, e.g. a holiday the school works); non-working dates
 never generate absences, and an override always wins over the weekly rule and
 the holiday list for its own date.
+
+**Dated teacher shifts.** `teacher_daily_shifts` stores one independent
+`default`, `secondary`, or `override` row per `(teacher_id, date, shift_type)`.
+Resolution is override → secondary → default → the legacy teacher-profile/default
+fallback. Each dated row snapshots the shift name, start/end, and grace period;
+`processed_attendance` stores the same snapshot. Consequently, editing a shift
+or a teacher profile affects today/future resolution without recalculating old
+attendance. Existing processed history and the legacy fallback are backfilled
+once during migration; routine startup and schedule edits do not backfill or
+rewrite old rows. An existing processed snapshot is also used as a defensive
+fallback for legacy rows. Holiday/workday rules still decide whether the resolved
+shift is charged for attendance. Range and override writes are previewed with
+their exact teacher and date scope; dates before today require explicit
+`allowPast` approval, but schedule writes never recalculate past attendance.
+Secondary rosters can use `secondaryWeekdays` or an exact `secondaryDates` list
+contained within the selected range.
 
 **Part-time staff.** A profile can carry its own weekday pattern in
 `teachers.working_days` (JSON array, `NULL` = follow the school week) plus an
@@ -107,6 +128,8 @@ erDiagram
     TEACHERS ||--o{ ATTENDANCE_LOGS : punches
     TEACHERS ||--o{ PROCESSED_ATTENDANCE : "daily summary"
     SHIFTS ||--o{ PROCESSED_ATTENDANCE : evaluated_against
+    TEACHERS ||--o{ TEACHER_DAILY_SHIFTS : dated_roster
+    SHIFTS ||--o{ TEACHER_DAILY_SHIFTS : assigned_on_date
 
     SHIFTS {
         int id PK
@@ -129,6 +152,19 @@ erDiagram
         text employment_type "full_time | part_time"
         text working_days    "JSON weekday pattern | NULL"
     }
+    TEACHER_DAILY_SHIFTS {
+        int id PK
+        int teacher_id FK
+        text date          "YYYY-MM-DD"
+        int shift_id FK
+        text shift_type    "default | secondary | override"
+        text override_reason
+        text note
+        text shift_name    "immutable definition snapshot"
+        text shift_start_time
+        text shift_end_time
+        int shift_grace_period_minutes
+    }
     ATTENDANCE_LOGS {
         int id PK
         int teacher_id FK    "NULL when unmatched"
@@ -142,6 +178,10 @@ erDiagram
         int teacher_id FK
         text work_date       "YYYY-MM-DD"
         int shift_id FK
+        text shift_name      "definition snapshot"
+        text shift_start_time
+        text shift_end_time
+        int shift_grace_period_minutes
         text check_in        "first punch"
         text check_out       "last punch"
         int punch_count
@@ -252,7 +292,8 @@ ATT/
 │   ├── scripts/{make-assets,bundle-server,fetch-runtime,fetch-service-wrapper,prepare-payload}.mjs
 │   └── electron-builder.yml
 ├── web/
-│   └── src/{App.jsx, api/client.js, components/, pages/{…,Connect.jsx,Settings.jsx}}
+│   └── src/{App.jsx, api/client.js, components/, pages/{…,Connect.jsx,Settings.jsx},
+│        lib/{reportCsv,reportRange,reportXlsx,download}.js, lib/xlsx/   Excel + CSV report files}
 ├── .github/workflows/windows-installer.yml   payload smoke test + NSIS build + release
 └── docs/{ARCHITECTURE,WINDOWS_APP,HARDWARE_SETUP,DEPLOYMENT,RENDER}.md
 ```

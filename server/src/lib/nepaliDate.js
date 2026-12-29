@@ -27,12 +27,26 @@ function daysInBsMonth(year, month) {
   return Number(dateConfigMap?.[String(year)]?.[BS_MONTHS[month - 1]]) || 0;
 }
 
+/**
+ * The Gregorian window the BS table covers (1 Baisakh 2000 BS … last day of
+ * Chaitra 2090 BS). nepali-date-converter does NOT reject dates before it — it
+ * wraps around and returns a plausible-looking but wrong BS date (1900-01-01
+ * came back as 2043-04-08) — so the window is checked explicitly.
+ */
+let adWindow = null;
+function supportedAdWindow() {
+  if (!adWindow) adWindow = { min: bsToAdKey(MIN_BS_YEAR, 1, 1), max: bsMonthRange(MAX_BS_YEAR, 12).to };
+  return adWindow;
+}
+
 /** Convert a stored Gregorian day key to a BS parts object, or null if out of range. */
 function adToBs(dateKey) {
   if (typeof dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
   const [year, month, day] = dateKey.split('-').map(Number);
   const date = new Date(year, month - 1, day);
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  const { min, max } = supportedAdWindow();
+  if (dateKey < min || dateKey > max) return null;
   try {
     const bs = new NepaliDate(date).getBS();
     return { year: bs.year, month: bs.month + 1, day: bs.date, weekday: bs.day };
@@ -74,6 +88,35 @@ function bsMonthRange(year, month) {
   };
 }
 
+/** True when a Gregorian range is exactly one whole BS month → { year, month }, else null. */
+function wholeBsMonth(from, to) {
+  const a = adToBs(from);
+  const b = adToBs(to);
+  if (!a || !b || a.year !== b.year || a.month !== b.month) return null;
+  return a.day === 1 && b.day === daysInBsMonth(b.year, b.month) ? { year: a.year, month: a.month } : null;
+}
+
+/**
+ * Human label for a Gregorian range, written in BS:
+ *   whole month           → "Baisakh 2083 BS"
+ *   inside one month      → "5–20 Baisakh 2083 BS"
+ *   across months         → "5 Baisakh – 20 Jestha 2083 BS"
+ *   across BS years       → "20 Chaitra 2083 – 5 Baisakh 2084 BS"
+ */
+function bsRangeLabel(from, to) {
+  const a = adToBs(from);
+  const b = adToBs(to);
+  if (!a || !b) return `${from} to ${to}`;
+  const month = (parts) => BS_MONTHS[parts.month - 1];
+  const whole = wholeBsMonth(from, to);
+  if (whole) return `${month(a)} ${a.year} BS`;
+  if (a.year === b.year && a.month === b.month) {
+    return a.day === b.day ? `${a.day} ${month(a)} ${a.year} BS` : `${a.day}–${b.day} ${month(a)} ${a.year} BS`;
+  }
+  if (a.year === b.year) return `${a.day} ${month(a)} – ${b.day} ${month(b)} ${a.year} BS`;
+  return `${a.day} ${month(a)} ${a.year} – ${b.day} ${month(b)} ${b.year} BS`;
+}
+
 function formatBsDate(dateKey, { weekday = false } = {}) {
   const bs = adToBs(dateKey);
   if (!bs) return dateKey || '';
@@ -90,5 +133,7 @@ module.exports = {
   adToBs,
   bsToAdKey,
   bsMonthRange,
+  wholeBsMonth,
+  bsRangeLabel,
   formatBsDate,
 };
