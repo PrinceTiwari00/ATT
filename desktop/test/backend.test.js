@@ -135,6 +135,33 @@ test('a real child exit during spawn attaches instead of waiting for health time
   assert.ok(Date.now() - started < 15000, 'startup must not wait for the 90 second health timeout');
 });
 
+test('exit code 3 uses the healthy conflict payload printed by the child', async (t) => {
+  const paths = makePaths(t, 4000);
+  const conflict = {
+    pid: 1256,
+    port: 4999,
+    url: 'http://127.0.0.1:4999',
+    token: 'test-token',
+    mode: 'service',
+    stale: false,
+    health: JSON.stringify({ ok: true, version: '1.0.1', packaged: true }),
+  };
+  fs.writeFileSync(paths.serverEntry, `
+    const info = ${JSON.stringify(conflict)};
+    process.stderr.write('[att] existing instance: ' + JSON.stringify(info) + '\\n', () => process.exit(3));
+  `);
+  const backend = makeBackend(paths);
+  const lines = [];
+  backend.log = (level, line) => lines.push(line);
+
+  const info = await backend.spawn();
+  assert.equal(info.url, conflict.url);
+  assert.equal(info.token, 'test-token');
+  assert.equal(info.attached, true);
+  assert.equal(backend.state, 'online');
+  assert.ok(!lines.some((line) => line.includes('test-token')), 'desktop logs must redact local tokens');
+});
+
 test('a real instance-lock exit rejects without emitting an unhandled error event', async (t) => {
   const health = await makeHealthServer(t, 503);
   const paths = makePaths(t, health.port);

@@ -54,6 +54,40 @@ function isAttHealth(res) {
   );
 }
 
+const INSTANCE_CONFLICT_MARKER = '[att] existing instance: ';
+
+/** Parse the healthy instance information printed by a conflicting child. */
+function parseInstanceConflict(line) {
+  const at = String(line).indexOf(INSTANCE_CONFLICT_MARKER);
+  if (at === -1) return null;
+  let info;
+  try {
+    info = JSON.parse(String(line).slice(at + INSTANCE_CONFLICT_MARKER.length));
+  } catch (_) {
+    return null;
+  }
+  if (!info || info.stale !== false || typeof info.url !== 'string') return null;
+
+  // findLiveInstance() currently stores the health response body as a string.
+  let health = info.health;
+  if (typeof health === 'string') {
+    try { health = JSON.parse(health); } catch (_) { return null; }
+  }
+  if (!health || health.ok !== true) return null;
+  return {
+    pid: info.pid,
+    port: info.port,
+    url: info.url,
+    token: info.token || '',
+    mode: info.mode || 'service',
+    fromBackendCheck: true,
+  };
+}
+
+function redactLogLine(line) {
+  return String(line).replace(/("token"\s*:\s*")[^"]*(")/g, '$1[redacted]$2');
+}
+
 function isPidAlive(pid) {
   if (!pid || !Number.isFinite(pid)) return false;
   try {
@@ -286,7 +320,7 @@ class Backend extends EventEmitter {
   /** Only one spawn/restart operation may be active at a time. */
   spawn() {
     if (this.spawnPromise) return this.spawnPromise;
-    const operation = { child: null, exit: null, resolveExit: null, exitPromise: null, promise: null };
+    const operation = { child: null, exit: null, resolveExit: null, exitPromise: null, promise: null, conflict: null };
     operation.exitPromise = new Promise((resolve) => { operation.resolveExit = resolve; });
     this.activeOperation = operation;
     const promise = this.performSpawn(operation)
@@ -333,14 +367,18 @@ class Backend extends EventEmitter {
       serverEntry: this.paths.serverEntry,
       env,
       cwd: path.dirname(this.paths.serverEntry),
-      log: (level, line) => this.log(level === 'info' ? 'info' : 'warn', `[server] ${line}`),
+      log: (level, line) => {
+        const conflict = parseInstanceConflict(line);
+        if (conflict) operation.conflict = conflict;
+        this.log(level === 'info' ? 'info' : 'warn', `[server] ${redactLogLine(line)}`);
+      },
       onExit: (code, signal) => {
         operation.exit = { code, signal };
         operation.resolveExit();
         // During startup performSpawn() awaits this same handler. After the
         // backend is online there is no spawn waiter, so report failures here.
         if (this.activeOperation !== operation && this.child === child) {
-          this.onChildExit(child, code, signal).catch((err) => this.fail(err));
+          this.onChildExit(child, code, signal, operation.conflict).catch((err) => this.fail(err));
         }
       },
     });
@@ -362,7 +400,7 @@ class Backend extends EventEmitter {
     if (operation.exit || health.exited) {
       const exit = operation.exit || { code: null, signal: null };
       this.clearSpawnOperation(operation);
-      return this.onChildExit(child, exit.code, exit.signal);
+      return this.onChildExit(child, exit.code, exit.signal, operation.conflict);
     }
 
     if (!health.ok) {
@@ -398,7 +436,7 @@ class Backend extends EventEmitter {
 
     if (operation.exit) {
       this.clearSpawnOperation(operation);
-      return this.onChildExit(child, operation.exit.code, operation.exit.signal);
+      return this.onChildExit(child, operation.exit.code, operation.exit.signal, operation.conflict);
     }
 
     const recorded = readRuntimeInfo(this.paths);
@@ -411,7 +449,7 @@ class Backend extends EventEmitter {
     return this.info;
   }
 
-  async onChildExit(child, code, signal) {
+  async onChildExit(child, code, signal, conflict = null) {
     // Keep the original (code, signal) call shape working for integrations
     // that used the supervisor before child identity tracking was added.
     if (!child || typeof child !== 'object') {
@@ -431,7 +469,11 @@ class Backend extends EventEmitter {
     if (code === 3) {
       // Exit 3 means another instance owns this ATT home. It is never a reason
       // to restart: attach when healthy, otherwise show the real problem.
-      const info = await this.findRunning({ forceHealth: true }) || await this.findHealthyPreferred();
+      // The child already completed a health check before reporting this
+      // conflict. Use that result directly; a second probe from the desktop
+      // can fail on Windows even when the child just received HTTP 200.
+      let info = conflict?.fromBackendCheck ? conflict : null;
+      if (!info) info = await this.findRunning({ forceHealth: true }) || await this.findHealthyPreferred();
       if (info) return this.attach(info, `Attached to the existing ATT backend at ${info.url}`);
       const recorded = readRuntimeInfo(this.paths);
       throw new Error(
