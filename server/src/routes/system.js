@@ -114,8 +114,10 @@ router.get('/settings/schema', (req, res) => {
 router.put('/settings', async (req, res) => {
   const patch = req.body || {};
   try {
-    const { saved } = settings.saveSettings(patch);
-    const changed = config.applySettings(saved);
+    const { saved, runtime } = settings.saveSettings(patch);
+    // `saved` is safe to return to the browser and masks secrets. The live
+    // config must receive the real normalized values instead.
+    const changed = config.applySettings(runtime);
 
     const actions = [];
     if (changed.zk) {

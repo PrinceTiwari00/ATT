@@ -65,7 +65,9 @@ test('Comm Key is secret and store-owned values remain editable', () => {
   assert.equal(keyField().environmentOverride, true);
   delete process.env.ZK_COMM_KEY;
 
-  settings.saveSettings({ 'device.commKey': '1234' });
+  const { saved, runtime } = settings.saveSettings({ 'device.commKey': '1234' });
+  assert.equal(saved.device.commKey, settings.MASK);
+  assert.equal(runtime.device.commKey, 1234, 'live config must receive the real key, not the API mask');
   assert.equal(settings.describeSettings().device.commKey, settings.MASK);
   assert.equal(settings.describeSettings({ maskSecrets: false }).device.commKey, 1234);
   assert.equal(keyField().editable, true);

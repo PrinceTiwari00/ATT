@@ -83,6 +83,48 @@ test('PUT /api/system/settings validates (422) and never half-writes', async () 
   assert.match(body.error, /65535/);
 });
 
+test('PUT /api/system/settings applies a real Comm Key without exposing the mask or crashing', async () => {
+  const config = require('../src/config');
+  const res = await fetch(`${base}/api/system/settings`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ 'device.commKey': '1234' }),
+  });
+  const body = await json(res);
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.data.saved.device.commKey, '••••••••');
+  assert.equal(config.zk.commKey, 1234);
+  assert.equal((await json(await fetch(`${base}/api/health`))).ok, true);
+
+  // Restore the simulator's original key through the same public API.
+  const cleared = await fetch(`${base}/api/system/settings`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ 'device.commKey': '0' }),
+  });
+  assert.equal(cleared.status, 200, await cleared.text());
+  assert.equal(config.zk.commKey, 0);
+});
+
+test('an async settings failure returns HTTP 500 and leaves the engine alive', async () => {
+  const config = require('../src/config');
+  const originalApply = config.applySettings;
+  config.applySettings = () => { throw new Error('simulated settings apply failure'); };
+  try {
+    const res = await fetch(`${base}/api/system/settings`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ 'device.timeoutMs': 11000 }),
+    });
+    const body = await json(res);
+    assert.equal(res.status, 500);
+    assert.match(body.error, /simulated settings apply failure/);
+    assert.equal((await fetch(`${base}/api/health`)).status, 200);
+  } finally {
+    config.applySettings = originalApply;
+  }
+});
+
 test('POST /api/system/device/probe handshakes without saving anything', async () => {
   const res = await fetch(`${base}/api/system/device/probe`, {
     method: 'POST',
