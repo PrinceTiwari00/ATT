@@ -31,8 +31,16 @@ const { migrate } = require('./db/migrate');
 const { seedIfEmpty } = require('./db/seed');
 const { initManager } = require('./zk/manager');
 const { startPoller, stopPoller } = require('./services/poller');
-const { getDb } = require('./db/connection');
-const { acquireInstance, releaseInstance, findLiveInstance, InstanceConflictError } = require('./services/instance');
+const { getDb, isDbOpen, closeDb } = require('./db/connection');
+const {
+  acquireInstance,
+  releaseInstance,
+  findLiveInstance,
+  getInstanceIdentity,
+  readRuntimeInfo,
+  updateInstance,
+  InstanceConflictError,
+} = require('./services/instance');
 
 /** Roster rows the mock simulator needs (real mode ignores it). */
 function rosterProvider() {
@@ -87,6 +95,7 @@ function createApp() {
       version: config.version,
       packaged: config.desktop.packaged,
       mode: config.zk.mode,
+      ...getInstanceIdentity(),
     })
   );
 
@@ -147,59 +156,107 @@ async function listenWithFallback(app, port, host) {
 }
 
 /**
- * Full boot: migrate → seed → manager → listen → poller.
+ * Full boot: reserve the ATT home → migrate → seed → manager → listen →
+ * publish the bound URL → poller. Reserving before migrations is essential:
+ * two processes must never run schema migrations against the same database.
  * @param {{port?:number, host?:string, poll?:boolean, mode?:string, exclusive?:boolean}} [opts]
  */
 async function bootServer(opts = {}) {
   assertConfig();
 
-  // One backend per ATT home: a second poller would fight the terminal for its
-  // single management session. Checked before any DB work or port binding.
-  if (opts.exclusive !== false) {
-    const live = await findLiveInstance();
-    if (live && !live.stale && live.pid !== process.pid) throw new InstanceConflictError(live);
-  }
-
   const startedAt = Date.now();
-  migrate();
-  seedIfEmpty();
-  initManager(rosterProvider);
+  const dbAlreadyOpen = isDbOpen();
+  const requestedPort = opts.port ?? config.port;
+  const requestedHost = opts.host ?? config.host;
+  const requestedUrl = requestedPort > 0
+    ? `http://${requestedHost === '0.0.0.0' || requestedHost === '::' ? '127.0.0.1' : requestedHost}:${requestedPort}`
+    : '';
+  let server = null;
+  let instance = null;
 
-  const app = createApp();
-  const port = opts.port ?? config.port;
-  const host = opts.host ?? config.host;
-
-  const server = await listenWithFallback(app, port, host);
-
-  const address = server.address();
-  const boundPort = typeof address === 'object' && address ? address.port : port;
-  const url = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${boundPort}`;
-
-  const instance = await acquireInstance({ port: boundPort, url, mode: opts.mode });
-  if (opts.poll !== false) startPoller();
-
-  let closed = false;
-  async function close() {
-    if (closed) return;
-    closed = true;
-    stopPoller();
-    releaseInstance();
-    await new Promise((resolve) => server.close(resolve));
-    try {
-      getDb().close();
-    } catch (_) { /* already closed */ }
-  }
-
-  return {
-    app,
-    server,
-    url,
-    port: boundPort,
-    host,
-    instance,
-    startupMs: Date.now() - startedAt,
-    close,
+  const closeServer = async () => {
+    if (!server) return;
+    const current = server;
+    server = null;
+    await new Promise((resolve) => current.close(() => resolve()));
   };
+
+  const cleanupFailedBoot = async () => {
+    await closeServer();
+    if (instance) {
+      releaseInstance();
+      instance = null;
+    }
+    if (!dbAlreadyOpen) closeDb();
+  };
+
+  try {
+    // Fast path: a healthy owner avoids all DB work. A starting owner is left
+    // for acquireInstance(), which waits for its listener to be published.
+    if (opts.exclusive !== false) {
+      const live = await findLiveInstance();
+      if (live && !live.stale && !live.starting) throw new InstanceConflictError(live);
+    }
+
+    // Reserve before migrate()/seedIfEmpty(). The reservation contains no
+    // usable listener yet, but prevents another process from entering DB work.
+    instance = await acquireInstance({
+      port: requestedPort,
+      url: requestedUrl,
+      mode: opts.mode,
+      starting: true,
+    });
+
+    migrate();
+    seedIfEmpty();
+    initManager(rosterProvider);
+
+    const app = createApp();
+    server = await listenWithFallback(app, requestedPort, requestedHost);
+
+    const address = server.address();
+    const boundPort = typeof address === 'object' && address ? address.port : requestedPort;
+    const url = `http://${requestedHost === '0.0.0.0' || requestedHost === '::' ? '127.0.0.1' : requestedHost}:${boundPort}`;
+
+    const published = updateInstance({ port: boundPort, url, mode: opts.mode });
+    if (!published) {
+      const current = readRuntimeInfo();
+      throw new InstanceConflictError(current || { url, pid: process.pid, startedAt: new Date().toISOString() });
+    }
+    instance = published;
+    if (opts.poll !== false) startPoller();
+
+    let closed = false;
+    async function close() {
+      if (closed) return;
+      closed = true;
+      stopPoller();
+      await closeServer();
+      if (instance) {
+        releaseInstance();
+        instance = null;
+      }
+      closeDb();
+    }
+
+    return {
+      app,
+      server,
+      url,
+      port: boundPort,
+      host: requestedHost,
+      instance,
+      startupMs: Date.now() - startedAt,
+      close,
+    };
+  } catch (err) {
+    try {
+      await cleanupFailedBoot();
+    } catch (cleanupErr) {
+      console.warn(`[att] startup cleanup failed: ${cleanupErr.message}`);
+    }
+    throw err;
+  }
 }
 
 module.exports = { bootServer, createApp, rosterProvider, assertConfig };
