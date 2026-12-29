@@ -17,11 +17,24 @@ export function daysInBsMonth(year, month) {
   return Number(dateConfigMap?.[String(year)]?.[BS_MONTHS[Number(month) - 1]]) || 0;
 }
 
+/**
+ * The Gregorian window the BS table covers (1 Baisakh 2000 BS … the last day of
+ * Chaitra 2090 BS). The converter package does not reject dates before it — it
+ * wraps around and returns a plausible but wrong BS date — so check explicitly.
+ */
+let adWindow = null;
+function supportedAdWindow() {
+  if (!adWindow) adWindow = { min: bsToAdIso(MIN_BS_YEAR, 1, 1), max: bsMonthRange(MAX_BS_YEAR, 12).to };
+  return adWindow;
+}
+
 export function adToBsParts(isoDate) {
   if (typeof isoDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
   const [year, month, day] = isoDate.split('-').map(Number);
   const date = new Date(year, month - 1, day);
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  const { min, max } = supportedAdWindow();
+  if (isoDate < min || isoDate > max) return null;
   try {
     const bs = new NepaliDate(date).getBS();
     return { year: bs.year, month: bs.month + 1, day: bs.date, weekday: bs.day };
@@ -57,9 +70,21 @@ export function bsMonthRange(year, month) {
   };
 }
 
+/** { year, month } when the Gregorian range is exactly one whole BS month, else null. */
+export function wholeBsMonth(from, to) {
+  const a = adToBsParts(from);
+  const b = adToBsParts(to);
+  if (!a || !b || a.year !== b.year || a.month !== b.month) return null;
+  return a.day === 1 && b.day === daysInBsMonth(b.year, b.month) ? { year: a.year, month: a.month } : null;
+}
+
 export function formatBsDate(isoDate, { weekday = false, short = false } = {}) {
   const [year, month, day] = String(isoDate || '').split('-').map(Number);
   if (!year || !month || !day) return isoDate || '';
+  // Outside the BS table the converter wraps to a wrong date instead of failing.
+  const key = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const { min, max } = supportedAdWindow();
+  if (key < min || key > max) return isoDate;
   try {
     const converted = new NepaliDate(new Date(year, month - 1, day));
     return converted.format(weekday ? 'ddd DD MMMM YYYY' : short ? 'DD MMM YYYY' : 'DD MMMM YYYY');

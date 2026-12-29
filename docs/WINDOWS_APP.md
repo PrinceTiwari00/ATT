@@ -120,7 +120,7 @@ Because the desktop app detects a running service, **only one poller ever runs**
 
 ```text
 C:\ProgramData\ATT\
-├── config.json        settings written by the UI (device, poller, desktop prefs)
+├── config.json        settings written by the UI (device, poller, desktop prefs, school name)
 ├── attendance.db      the attendance database (SQLite, WAL)
 ├── runtime.json       which backend owns the port (instance lock + local token)
 ├── logs\att.log       rotating engine log (Settings → Engine log)
