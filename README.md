@@ -31,9 +31,12 @@ first boot gives you a clean database and a guided 3-step setup.
 
 ## Windows desktop app (install on any school PC)
 
-1. Grab `ATT-Attendance-Setup-<version>.exe` from
-   [GitHub Releases](https://github.com/PrinceTiwari00/ATT/releases) (built by
-   GitHub Actions on every tag), or build it yourself with
+1. Download
+   [`ATT-Attendance-Setup.exe`](https://github.com/PrinceTiwari00/ATT/releases/latest/download/ATT-Attendance-Setup.exe)
+   for Windows 10/11 x64, or browse
+   [GitHub Releases](https://github.com/PrinceTiwari00/ATT/releases) for other
+   versions. Installers are built by GitHub Actions on every tag; you can also
+   build one yourself with
    `node desktop/scripts/prepare-payload.mjs && npm --prefix desktop run dist:win`.
 2. Install, tick *"run as a background service"* if you want sync before sign-in.
 3. First launch opens the **Connect Device** wizard: it shows this PC's network,
