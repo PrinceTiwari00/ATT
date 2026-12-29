@@ -66,6 +66,9 @@ jobs:
       - name: Server unit tests
         run: npm test --prefix server
 
+      - name: Desktop supervisor tests
+        run: npm test --prefix desktop
+
       - name: Smoke-boot the bundled payload (mock device)
         run: |
           set -euo pipefail
@@ -120,6 +123,9 @@ jobs:
 
       - name: Run server unit tests on Windows
         run: npm test --prefix server
+
+      - name: Run desktop supervisor tests on Windows
+        run: npm test --prefix desktop
 
       # Split into one step per script so a red run names the exact failure
       # (runner logs live on a blob host that is not always reachable).
