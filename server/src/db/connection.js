@@ -15,6 +15,15 @@ function getDb() {
   return db;
 }
 
+function isDbOpen() {
+  return Boolean(db);
+}
+
+function closeDb() {
+  if (!db) return;
+  try { db.close(); } finally { db = null; }
+}
+
 /** Convenience: run a prepared statement with params, return info. */
 function run(sql, ...params) {
   return getDb().prepare(sql).run(...params);
@@ -41,4 +50,4 @@ function tx(fn) {
   }
 }
 
-module.exports = { getDb, run, get, all, tx };
+module.exports = { getDb, isDbOpen, closeDb, run, get, all, tx };

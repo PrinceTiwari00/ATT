@@ -5,7 +5,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
-const { Backend, isAttHealth } = require('../src/backend');
+const { Backend, isAttHealth, healthMatchesInstance } = require('../src/backend');
 
 function makePaths(t, port) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'att-backend-test-'));
@@ -56,6 +56,15 @@ test('health probes require an ATT health payload, not just any HTTP 200', () =>
     ok: true,
     data: { ok: true, version: '1.0.1', packaged: true },
   }), true);
+});
+
+test('health identity mismatch rejects a stale recorded instance', () => {
+  const recorded = { pid: 1256, instanceId: 'old-instance' };
+  assert.equal(healthMatchesInstance(recorded, { pid: 1256, instanceId: 'old-instance' }), true);
+  assert.equal(healthMatchesInstance(recorded, { pid: 8752, instanceId: 'old-instance' }), false);
+  assert.equal(healthMatchesInstance(recorded, { pid: 1256, instanceId: 'new-instance' }), false);
+  // Older installers did not publish identity fields; retain compatibility.
+  assert.equal(healthMatchesInstance(recorded, { ok: true, version: '1.0.1', packaged: true }), true);
 });
 
 test('start attaches to a healthy backend even when Windows reports the service STOPPED', async (t) => {

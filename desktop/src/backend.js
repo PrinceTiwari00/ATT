@@ -54,6 +54,14 @@ function isAttHealth(res) {
   );
 }
 
+/** Newer backends publish identity fields; old payloads remain compatible. */
+function healthMatchesInstance(info, health) {
+  if (!info || !health) return true;
+  if (health.pid !== undefined && health.pid !== null && Number(health.pid) !== Number(info.pid)) return false;
+  if (health.instanceId && info.instanceId && health.instanceId !== info.instanceId) return false;
+  return true;
+}
+
 const INSTANCE_CONFLICT_MARKER = '[att] existing instance: ';
 
 /** Parse the healthy instance information printed by a conflicting child. */
@@ -73,7 +81,7 @@ function parseInstanceConflict(line) {
   if (typeof health === 'string') {
     try { health = JSON.parse(health); } catch (_) { return null; }
   }
-  if (!health || health.ok !== true) return null;
+  if (!isAttHealth({ ok: true, data: health }) || !healthMatchesInstance(info, health)) return null;
   return {
     pid: info.pid,
     port: info.port,
@@ -186,7 +194,7 @@ class Backend extends EventEmitter {
     let lastError = 'no response yet';
     while (Date.now() < deadline && !shouldStop()) {
       const res = await httpJson(`${url}/api/health`, 2000);
-      if (res.ok && res.data?.ok) return { ok: true, data: res.data };
+      if (isAttHealth(res)) return { ok: true, data: res.data };
       lastError = res.error || `HTTP ${res.status}`;
       await new Promise((r) => setTimeout(r, intervalMs));
     }
@@ -199,7 +207,7 @@ class Backend extends EventEmitter {
     if (!info || !info.url) return null;
     if (!forceHealth && !isPidAlive(info.pid)) return null;
     const res = await httpJson(`${info.url}/api/health`, 2000);
-    return isAttHealth(res) ? info : null;
+    return isAttHealth(res) && healthMatchesInstance(info, res.data) ? info : null;
   }
 
   /**
@@ -216,6 +224,7 @@ class Backend extends EventEmitter {
     if (!isAttHealth(res)) return null;
 
     const sameInstance = recorded?.url?.replace(/\/$/, '') === url;
+    if (sameInstance && !healthMatchesInstance(recorded, res.data)) return null;
     return {
       ...(sameInstance ? recorded : {}),
       pid: sameInstance ? recorded.pid : null,
@@ -552,6 +561,7 @@ module.exports = {
   Backend,
   httpJson,
   isAttHealth,
+  healthMatchesInstance,
   isPidAlive,
   readRuntimeInfo,
   preferredPort,
