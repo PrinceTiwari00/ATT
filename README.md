@@ -190,6 +190,28 @@ calendar. Weekends, named holidays and day-level exceptions are all resolved in
 one place (`services/calendar.js`), so the dashboard, monthly reports and the
 daily ledger agree immediately after a change.
 
+### Date-based teacher shifts
+
+**Shifts** now includes a date-range roster and a teacher shift calendar alongside
+the shift definitions. Assign a default shift over a continuous From → To range,
+optionally add a secondary shift on selected weekdays or exact dates (for
+alternating/split-duty schedules), and scope the write to selected teachers, a
+department, or everyone. Click dates to toggle them (or drag
+across several) to add an override such as **Exam Duty**, **Staff Meeting**, or
+**Annual Program**, with an optional note.
+
+For each teacher/date the precedence is **override → secondary → default → legacy
+profile/default**. Holidays and school day-off rules still control whether a
+shift is charged for attendance. The calendar badges distinguish default,
+secondary, override, profile fallback, and holiday dates.
+
+Every dated assignment and processed attendance row keeps a snapshot of the
+shift definition. Editing a shift or changing a teacher's profile shift therefore
+does not rewrite earlier attendance or reports. Range/override saves first show
+the exact teachers and dates affected; dates before today are locked unless the
+admin explicitly approves historical calendar assignments. Historical attendance
+rows are not recalculated by these schedule writes.
+
 ### Part-time staff (their own working days)
 
 **Part-time Staff** lists everyone with a personal weekday pattern. Tick the days
@@ -244,6 +266,11 @@ POST   /api/attendance/recompute  {from,to}
 GET|POST/PUT|DELETE /api/teachers[/:id]
 POST   /api/teachers/:id/push-to-device
 GET|POST/PUT|DELETE /api/shifts[/:id]
+GET    /api/shifts/calendar?from&to&teacher_id       # resolved dated shifts + holiday metadata
+POST   /api/shifts/range/preview                    # exact teacher/date scope, no writes
+PUT    /api/shifts/range {from,to,scope,defaultShiftId,secondaryShiftId,secondaryWeekdays|secondaryDates,confirm:true,allowPast?}
+POST   /api/shifts/overrides/preview                # exact override scope, no writes
+PUT    /api/shifts/overrides {dates,teacherIds,shiftId,reason,note,confirm:true,allowPast?}
 GET    /api/device/status                            # circuit breaker, poller, counts
 POST   /api/device/test · /api/device/sync-now
 GET    /api/device/users                             → device memory

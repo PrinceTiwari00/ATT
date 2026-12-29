@@ -4,8 +4,8 @@
 const express = require('express');
 const { getDb } = require('../db/connection');
 const { getManager } = require('../zk/manager');
-const { recomputeRange, adoptAndRecompute } = require('../services/processor');
-const { todayKey, addDays } = require('../lib/localDate');
+const { recomputeDate, adoptAndRecompute } = require('../services/processor');
+const { todayKey } = require('../lib/localDate');
 
 /**
  * Something changed the roster (a profile was created, edited or imported).
@@ -205,8 +205,8 @@ router.post('/', async (req, res) => {
   }
 });
 
-/* Update — if the shift or the personal working-day pattern changed, rebuild
-   recent processed rows so the ledger immediately reflects the new schedule. */
+/* Update — shift and working-pattern changes are forward-looking.  Historical
+   processed rows and their shift snapshots are never rebuilt by a profile edit. */
 router.put('/:id', (req, res) => {
   const db = getDb();
   const existing = db.prepare('SELECT * FROM teachers WHERE id = ?').get(req.params.id);
@@ -220,28 +220,26 @@ router.put('/:id', (req, res) => {
   if (data.shift_id != null && !db.prepare('SELECT id FROM shifts WHERE id = ?').get(data.shift_id)) {
     return res.status(422).json({ error: 'shift_id does not exist' });
   }
+  const shiftChanged = data.shift_id !== undefined && data.shift_id !== existing.shift_id;
+  const workPatternChanged = data.working_days !== undefined && data.working_days !== existing.working_days;
   try {
+    db.exec('BEGIN');
     db.prepare(
       `UPDATE teachers SET ${keys.map((k) => `${k} = @${k}`).join(', ')},
          updated_at = datetime('now','localtime')
        WHERE id = @__id`
     ).run({ ...data, __id: Number(req.params.id) });
+    db.exec('COMMIT');
   } catch (err) {
+    db.exec('ROLLBACK');
     if (/UNIQUE/.test(err.message))
       return res.status(409).json({ error: `ZKTeco User ID is already registered` });
     throw err;
   }
 
-  /*
-   * Anything that changes WHEN this person is expected (their shift window or
-   * their working-day pattern) rewrites history: rebuild the last 30 days so
-   * absent/present days and late minutes match the new schedule immediately.
-   * (employment_type alone is only a label, so it does not trigger a rebuild.)
-   */
-  const scheduleChanged =
-    (data.shift_id !== undefined && data.shift_id !== existing.shift_id) ||
-    (data.working_days !== undefined && data.working_days !== existing.working_days);
-  if (scheduleChanged) recomputeRange(addDays(todayKey(), -30), todayKey());
+  /* Both kinds of schedule edit are forward-looking: rebuild today only.
+   * Historical attendance and dated shift rows stay exactly as processed. */
+  if (shiftChanged || workPatternChanged) recomputeDate(todayKey());
 
   // A changed zk_user_id leaves its punches orphaned until they are adopted
   // again; any roster edit should also be visible in today's ledger.

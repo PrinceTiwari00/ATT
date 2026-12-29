@@ -32,6 +32,8 @@ const { seedIfEmpty } = require('./db/seed');
 const { initManager } = require('./zk/manager');
 const { startPoller, stopPoller } = require('./services/poller');
 const { getDb, isDbOpen, closeDb } = require('./db/connection');
+const { todayKey } = require('./lib/localDate');
+const { resolveShiftDetails } = require('./services/shiftCalendar');
 const {
   acquireInstance,
   releaseInstance,
@@ -43,23 +45,21 @@ const {
 } = require('./services/instance');
 
 /** Roster rows the mock simulator needs (real mode ignores it). */
-function rosterProvider() {
-  return getDb()
-    .prepare(
-      `SELECT t.zk_user_id, t.full_name,
-              COALESCE(s.start_time, d.start_time) AS start_time,
-              COALESCE(s.end_time,   d.end_time)   AS end_time
-       FROM teachers t
-       LEFT JOIN shifts s ON s.id = t.shift_id
-       LEFT JOIN shifts d ON d.is_default = 1
-       WHERE t.status = 'active'`
-    )
-    .all()
-    .map((r) => ({
-      zk_user_id: r.zk_user_id,
-      full_name: r.full_name,
-      shift: r.start_time ? { start_time: r.start_time, end_time: r.end_time } : null,
-    }));
+function rosterProvider(date = todayKey()) {
+  const db = getDb();
+  return db.prepare("SELECT * FROM teachers WHERE status = 'active' ORDER BY id").all()
+    .map((teacher) => {
+      // The simulator should generate punches against the same dated shift the
+      // attendance engine will resolve, including a today override.
+      const shift = resolveShiftDetails(db, teacher, date).shift;
+      return {
+        zk_user_id: teacher.zk_user_id,
+        full_name: teacher.full_name,
+        shift: shift?.start_time && shift?.end_time
+          ? { start_time: shift.start_time, end_time: shift.end_time }
+          : null,
+      };
+    });
 }
 
 function assertConfig() {
@@ -119,7 +119,10 @@ function createApp() {
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
     console.error('[api] error:', err);
-    res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+    res.status(err.status || 500).json({
+      error: err.message || 'Internal server error',
+      ...(err.code === 'PAST_DATES_REQUIRED' ? { code: err.code, pastDates: err.pastDates } : {}),
+    });
   });
 
   // Serve the built SPA when available (single-port production mode).

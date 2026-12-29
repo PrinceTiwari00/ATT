@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import Modal from '../components/Modal';
+import ShiftSchedule from '../components/ShiftSchedule';
 import { useToast } from '../components/Toast';
 
 const EMPTY = {
@@ -75,7 +76,7 @@ export default function Shifts() {
       };
       if (modal.editing) {
         await api.updateShift(modal.editing.id, payload);
-        toast.success('Shift updated — attendance recalculated for recent days');
+        toast.success('Shift updated — historical dates keep their original schedule');
       } else {
         await api.createShift(payload);
         toast.success('Shift created');
@@ -90,7 +91,7 @@ export default function Shifts() {
   };
 
   const deleteShift = async () => {
-    if (!confirmDel || Number(confirmDel.teacher_count) > 0) return;
+    if (!confirmDel || shiftInUse(confirmDel)) return;
     setDeleting(true);
     try {
       await api.deleteShift(confirmDel.id);
@@ -106,6 +107,8 @@ export default function Shifts() {
 
   return (
     <div className="anim-in space-y-4">
+      <ShiftSchedule shifts={rows} onChanged={load} />
+
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="max-w-2xl text-[13px] leading-relaxed text-slate-500">
           Late and <span className="font-medium text-purple-600">“fast going”</span> verdicts are computed against these windows.
@@ -203,7 +206,7 @@ export default function Shifts() {
                     <button
                       type="button"
                       aria-label={`Delete ${shift.name}`}
-                      title={assigned > 0 ? 'Reassign teachers before deleting' : 'Delete shift'}
+                      title={shiftInUse(shift) ? 'Reassign teacher profiles before deleting' : 'Delete shift'}
                       className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-rose-200 text-rose-500 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                       onClick={() => setConfirmDel(shift)}
                     >
@@ -294,7 +297,7 @@ export default function Shifts() {
             <button type="button" className="btn-ghost" onClick={closeForm}>Cancel</button>
             <button type="submit" className="btn-primary" disabled={saving}>
               {saving ? <RefreshCw size={15} className="animate-spin" /> : null}
-              {modal.editing ? 'Save & recalculate' : 'Create shift'}
+              {modal.editing ? 'Save shift' : 'Create shift'}
             </button>
           </div>
         </form>
@@ -309,16 +312,16 @@ export default function Shifts() {
         <p className="text-sm text-slate-600">
           Delete <b>{confirmDel?.name}</b>? This cannot be undone.
         </p>
-        {Number(confirmDel?.teacher_count) > 0 && (
+        {shiftInUse(confirmDel) && (
           <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            Reassign {confirmDel.teacher_count} teacher{Number(confirmDel.teacher_count) === 1 ? '' : 's'} before deleting this shift.
+            Reassign {confirmDel.teacher_count} teacher profile{Number(confirmDel.teacher_count) === 1 ? '' : 's'} first. Dated assignments and attendance snapshots will remain readable after deletion.
           </p>
         )}
         <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button className="btn-ghost" onClick={() => setConfirmDel(null)}>Cancel</button>
           <button
             className="btn-danger"
-            disabled={deleting || Number(confirmDel?.teacher_count) > 0}
+            disabled={deleting || shiftInUse(confirmDel)}
             onClick={deleteShift}
           >
             {deleting ? <RefreshCw size={15} className="animate-spin" /> : <Trash2 size={15} />}
@@ -328,6 +331,12 @@ export default function Shifts() {
       </Modal>
     </div>
   );
+}
+
+function shiftInUse(shift) {
+  // Dated/processed snapshots remain readable after deletion; only a live
+  // teacher-profile assignment must be reassigned first.
+  return Number(shift?.teacher_count || 0) > 0;
 }
 
 function Metric({ label, value, accent }) {
