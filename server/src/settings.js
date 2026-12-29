@@ -337,13 +337,14 @@ function flattenPatch(patch, prefix = '') {
 
 /**
  * Validate + persist a partial settings object (dotted or nested keys).
- * Returns the normalised values, both as a nested object (`saved`, what
- * config.applySettings consumes) and as a flat key list.
+ * Returns `saved` (nested, masked values safe for API responses), `runtime`
+ * (nested normalized values for config.applySettings), and a flat key list.
  */
 function saveSettings(patch) {
   if (!patch || typeof patch !== 'object') throw new SettingsError('A settings object is required');
   const stored = readRaw();
   const nested = {};
+  const runtime = {};
   const flat = {};
 
   for (const [key, raw] of Object.entries(flattenPatch(patch))) {
@@ -363,6 +364,7 @@ function saveSettings(patch) {
       delete process.env[field.env];
       ownedEnv.delete(field.env);
       setPath(nested, key, null);
+      setPath(runtime, key, null);
       flat[key] = null;
       continue;
     }
@@ -373,11 +375,14 @@ function saveSettings(patch) {
     process.env[field.env] = String(value);
     ownedEnv.add(field.env);
     setPath(nested, key, field.secret ? MASK : value);
+    setPath(runtime, key, value);
     flat[key] = field.secret ? MASK : value;
   }
 
   writeRaw(stored);
-  return { saved: nested, savedKeys: Object.keys(flat), flat, settings: describeSettings() };
+  // `saved` is the API-safe, masked response. `runtime` is for the server's
+  // live config only and must never be serialized to a client.
+  return { saved: nested, runtime, savedKeys: Object.keys(flat), flat, settings: describeSettings() };
 }
 
 function getSetting(key) {

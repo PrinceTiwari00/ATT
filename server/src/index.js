@@ -71,14 +71,20 @@ async function main() {
   }
 
   const { bootServer } = require('./bootstrap');
+  const { bootService } = require('./serviceBoot');
   let runtime;
   try {
-    runtime = await bootServer({
+    const options = {
       port: opts.port ? parseInt(opts.port, 10) : undefined,
       host: opts.host,
       poll: !flags.has('no-poll'),
       mode: isService ? 'service' : 'desktop',
-    });
+    };
+    // A service conflict is a handoff, not a crash. Keep WinSW's child alive
+    // and retry so it cannot enter the restart loop seen on Windows.
+    runtime = isService
+      ? await bootService({ bootServer, options })
+      : await bootServer(options);
   } catch (err) {
     if (err && err.code === 'INSTANCE_RUNNING') {
       // The desktop shell reads this to attach to the running instance instead
