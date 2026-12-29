@@ -75,6 +75,50 @@ test('Comm Key is secret and store-owned values remain editable', () => {
   assert.equal(keyField().environmentOverride, false);
 });
 
+test('the school name is optional text that can be set, trimmed, bounded and cleared', () => {
+  delete process.env.ATT_SCHOOL_NAME;
+  const view = () => settings.describeSettings().school?.name;
+  const stored = () => JSON.parse(fs.readFileSync(settings.getPaths().settingsFile, 'utf8')).school?.name;
+  assert.equal(view(), undefined, 'nothing is invented before somebody sets it');
+  assert.equal(settings.getSetting('school.name'), undefined);
+
+  const { saved } = settings.saveSettings({ 'school.name': '  Zenith Secondary School  ' });
+  assert.equal(saved.school.name, 'Zenith Secondary School');
+  assert.equal(view(), 'Zenith Secondary School');
+  assert.equal(stored(), 'Zenith Secondary School');
+  assert.equal(process.env.ATT_SCHOOL_NAME, 'Zenith Secondary School');
+  assert.equal(settings.getSetting('school.name'), 'Zenith Secondary School');
+
+  const field = settings.describeSchema().find((f) => f.key === 'school.name');
+  assert.equal(field.type, 'string');
+  assert.equal(field.maxLength, 120, 'the form learns the limit');
+  assert.equal(field.editable, true);
+
+  // Names are not secrets: the value is shown, never masked.
+  assert.notEqual(view(), settings.MASK);
+
+  // Too long is refused and the stored value is untouched.
+  assert.throws(() => settings.saveSettings({ 'school.name': 'x'.repeat(121) }), /school\.name is too long \(at most 120/);
+  assert.equal(stored(), 'Zenith Secondary School');
+  assert.doesNotThrow(() => settings.saveSettings({ 'school.name': 'x'.repeat(120) }));
+
+  // An empty — or blank — box removes the name instead of storing nothing.
+  for (const blank of ['', '   ', null]) {
+    settings.saveSettings({ 'school.name': 'Zenith Secondary School' });
+    settings.saveSettings({ 'school.name': blank });
+    assert.equal(view(), undefined, JSON.stringify(blank));
+    assert.equal(stored(), undefined);
+    assert.equal(process.env.ATT_SCHOOL_NAME, undefined);
+  }
+
+  // A foreign env var (operator decision) locks it like any other setting.
+  process.env.ATT_SCHOOL_NAME = 'Set by the host';
+  assert.equal(settings.describeSchema().find((f) => f.key === 'school.name').editable, false);
+  assert.throws(() => settings.saveSettings({ 'school.name': 'Mine' }), /fixed by the ATT_SCHOOL_NAME environment variable/);
+  assert.equal(settings.getSetting('school.name'), 'Set by the host');
+  delete process.env.ATT_SCHOOL_NAME;
+});
+
 test('rejects invalid values without writing them', () => {
   const cases = [
     [{ 'device.port': 99999 }, /must be ≤ 65535/],

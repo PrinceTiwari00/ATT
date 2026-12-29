@@ -4,7 +4,7 @@ A complete attendance tracker for schools: it polls a **ZKTeco biometric
 terminal** over TCP/IP, turns raw fingerprint punches into daily check-in /
 check-out summaries, and flags **late arrivals** and **early departures
 ("fast going")** against configurable shifts — with a live dashboard, teacher
-management, enrollment sync, and CSV reporting.
+management, enrollment sync, and Excel / CSV reporting.
 
 Ships as an **installable Windows application**: one installer puts the sync
 engine, the database and the dashboard on any Windows 10/11 PC, connects that PC
@@ -114,16 +114,62 @@ are flagged **OPEN**. Overnight shifts (end ≤ start) roll to the next day.
 The raw punch ledger is never modified or wiped — reports are always
 rebuildable (`POST /api/attendance/recompute`).
 
-## Monthly reports and the Nepal school calendar
+## Attendance reports and the Nepal school calendar
 
 ATT displays dates in **Bikram Sambat (BS)** alongside Gregorian (AD) dates;
-ZKTeco punch timestamps and database keys remain Gregorian internally. The
-**Monthly Reports** page selects a BS month and totals each staff member's
-present/absent workdays, late arrivals and minutes, early departures and
-minutes, and overtime. It also downloads a CSV. Future working days are not
-counted as absences, and every count is measured against that person's own
-working days (see below) — the CSV carries the pattern next to the numbers so a
-part-time total can be read correctly by whoever runs payroll.
+ZKTeco punch timestamps and database keys remain Gregorian internally.
+
+The **Monthly Reports** page reports **any From → To range**, not just a whole
+month. Pick the two dates (BS with the AD date beside it), use a quick range
+(*This month*, *Last month*, *Last 7 / 30 days*) or jump to a whole BS month; a
+range of up to 366 days (the longest BS year) is accepted. It totals each staff
+member's present/absent workdays, late arrivals and minutes, early departures
+and minutes, and overtime, and offers two downloads named after the exact range:
+
+- **Download Excel** (`ATT_attendance_<from>_to_<to>.xlsx`) — a formatted workbook
+  that needs no clean-up before it is printed or filed:
+  - Sheet **Attendance**: the school's name, *Monthly attendance - Poush* (the BS
+    month; a range that is not exactly one month reads *Attendance - 6–19 Poush
+    2083 BS*) and *Day counts*, then one boxed table with only the columns the
+    school keeps — S.N., Full name, Elapsed workdays, Present days, Absent days,
+    Late arrival days, Late time (minutes), Early departure days, Early departure
+    time (minutes), Overtime days, Overtime (minutes), Off days punch — one row
+    per person, A–Z, no totals row. Names are stored as text (a name such as
+    `=HYPERLINK(…)` is shown, never run). Print setup: A4, one page wide, the
+    headings repeat on every page, page numbers in the footer; the title and
+    headings stay in view while scrolling.
+  - Sheet **Charts**: school totals (live formulas over the table, so they follow
+    any edit made to it) and three charts — present vs absent days per person,
+    late arrivals and early departures per person, and the overall present /
+    absent share.
+  - The first line is the **school name**: set it once under *Settings → School*
+    (stored in `config.json` as `school.name`; or `ATT_SCHOOL_NAME`). Until it is
+    set the line reads *Attendance report* and the Reports page says so.
+  - The workbook is written in the browser from the report on screen (no extra
+    request, no new dependency: `web/src/lib/xlsx/` is a small OOXML writer).
+    Pending-today and scheduled-day counts, ZKTeco IDs and departments are not part
+    of it: the first two stay on screen, and the CSV below lists IDs, departments
+    and every single day.
+- **Daily records CSV** — one row per person per day
+  (`ATT_daily_records_<from>_to_<to>.csv`): the day type (working day / weekly
+  off / holiday / not their day), present-absent-pending, late / early /
+  overtime minutes, check-in and check-out. These are the rows the totals are
+  made of, so every figure can be checked by hand.
+
+How a day is counted (the same rules for the screen, the Excel file and the CSV):
+
+- Every count is measured against that person's **own** working days (see
+  below). Future days are never absences.
+- **Today is still in progress.** Someone scheduled today who has not punched in
+  yet is *pending*, not absent, until the day is over — so a morning report
+  does not show the whole staff absent. Lateness counts as soon as the first
+  punch is in; early departure and overtime depend on the **last** punch of the
+  day, so they are counted once the day is over (a lunch-time punch is not a
+  departure).
+- Overtime is measured from the shift end and handles shift times written
+  without a leading zero (`4:00`) and overnight shifts.
+- Days are processed from the raw ledger on demand, so a long range is complete
+  even when it spans months the dashboard never opened.
 
 **Calendar & Holidays** shows the school month as a real calendar (Bikram Sambat
 with the matching Gregorian dates). Set the regular working week (new installs
@@ -185,7 +231,9 @@ npm run dev
 ```
 GET    /api/dashboard/summary?date=YYYY-MM-DD
 GET    /api/attendance/daily?from&to&q&department&status
-GET    /api/reports/monthly?bsYear&bsMonth            # BS monthly staff totals
+GET    /api/reports/monthly?bsYear&bsMonth            # one BS month: per-person totals (+ school.name)
+GET    /api/reports/monthly?from&to                   # any range (≤ 366 days), same shape
+GET    /api/reports/records?from&to                   # day-by-day rows behind those totals
 GET    /api/calendar                                 # workweek + holiday definitions + day overrides
 GET    /api/calendar/days?from&to                     # day-by-day status for the calendar grid
 PUT    /api/calendar/days {dates:[…],mode,name?,repeat?,note?}   # workday | holiday | default

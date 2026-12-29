@@ -73,6 +73,11 @@ sequenceDiagram
 | Shift edited after-the-fact | Last-30-days rebuild triggers automatically | `routes/shifts.js`, `routes/teachers.js` |
 | Part-time pattern changed | Same last-30-days rebuild; stale absence rows are dropped on every rebuild | `routes/teachers.js`, `services/processor.js` |
 | Absence count per person, not per school | `isTeacherExpectedDate` gates ledger rows, dashboard & reports | `services/calendar.js` |
+| Report for any From → To range, totals and daily records that reconcile | One classification of every (person, day) — present / absent / pending / upcoming / off-day work — feeds the per-person totals, the school summary and `/records`; ranges ≤ 366 days, 422 otherwise | `services/reports.js`, `routes/reports.js` |
+| Report run while today is still in progress | Today is *pending*, never absent; early departure & overtime wait for the last punch (day over); lateness counts at once | `services/reports.js` → `classifyDay` |
+| Year-long range slower than the 62-day view guard | `ensureProcessed(from, to, { maxDays })` is lifted for reports and finds "who punched when" with one index range scan instead of one table scan per day | `services/processor.js` |
+| A formatted Excel report in the school's own layout, with charts, and no clean-up after download | `GET /reports/monthly` also returns `school.name` (Settings → School). The browser builds the .xlsx from the report on screen: `reportXlsx.js` lays out the *Attendance* sheet (3 title lines, 12 columns, A–Z, no totals row) and the *Charts* sheet (formula totals + 3 charts); `lib/xlsx/` is a dependency-free OOXML writer (cells, styles, merges, print setup, charts, ZIP). Names are text cells, never formulas | `web/src/lib/reportXlsx.js`, `web/src/lib/xlsx/*`, `server/src/routes/reports.js`, `server/src/settings.js` |
+| Date outside the supported BS table | `adToBs` returns `null` for dates outside 1 Baisakh 2000 – Chaitra 2090 BS instead of a wrapped, wrong BS date | `lib/nepaliDate.js` |
 | Two ATT processes on one PC | `<ATT_HOME>/runtime.json` lock; second start exits 3, shell attaches | `services/instance.js` |
 | Device moved / re-IP'd | Live reconfigure + LAN discovery from the Connect wizard | `zk/manager.js` · `net/diagnostics.js` |
 
@@ -252,7 +257,8 @@ ATT/
 │   ├── scripts/{make-assets,bundle-server,fetch-runtime,fetch-service-wrapper,prepare-payload}.mjs
 │   └── electron-builder.yml
 ├── web/
-│   └── src/{App.jsx, api/client.js, components/, pages/{…,Connect.jsx,Settings.jsx}}
+│   └── src/{App.jsx, api/client.js, components/, pages/{…,Connect.jsx,Settings.jsx},
+│        lib/{reportCsv,reportRange,reportXlsx,download}.js, lib/xlsx/   Excel + CSV report files}
 ├── .github/workflows/windows-installer.yml   payload smoke test + NSIS build + release
 └── docs/{ARCHITECTURE,WINDOWS_APP,HARDWARE_SETUP,DEPLOYMENT,RENDER}.md
 ```

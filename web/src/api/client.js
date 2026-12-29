@@ -97,8 +97,11 @@ export const api = {
   updateHoliday: (id, data) => request(`/calendar/holidays/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteHoliday: (id) => request(`/calendar/holidays/${id}`, { method: 'DELETE' }),
 
-  // monthly reports
+  // reports — one whole BS month, or any From → To range (Gregorian day keys)
   monthlyReport: (bsYear, bsMonth) => request(`/reports/monthly?${new URLSearchParams({ bsYear, bsMonth })}`),
+  rangeReport: (from, to) => request(`/reports/monthly?${new URLSearchParams({ from, to })}`),
+  // the day-by-day rows behind a range's totals (for the "daily records" download)
+  reportRecords: (from, to) => request(`/reports/records?${new URLSearchParams({ from, to })}`),
 
   // device
   deviceStatus: () => request(`/device/status`),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Save, Loader2, Database, FolderOpen, FileText, RefreshCw, HardDriveDownload,
-  MonitorCog, Power, ShieldCheck, Trash2, RotateCcw, Info,
+  MonitorCog, Power, ShieldCheck, Trash2, RotateCcw, Info, School,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useToast } from '../components/Toast';
@@ -71,6 +71,7 @@ export default function Settings() {
   const [schema, setSchema] = useState([]);
   const [form, setForm] = useState({});
   const [saving, setSaving] = useState(false);
+  const [savingSchool, setSavingSchool] = useState(false);
 
   const [info, setInfo] = useState(null);
   const [shell, setShell] = useState(null); // desktop shell info (window.att)
@@ -92,6 +93,7 @@ export default function Settings() {
         pollEnabled: r.data.settings.poll?.enabled,
         timeoutMs: r.data.settings.device?.timeoutMs,
         mode: r.data.settings.device?.mode,
+        schoolName: r.data.settings.school?.name ?? '',
       });
     }).catch((e) => toast.error(e.message));
     api.systemInfo().then((r) => setInfo(r.data)).catch(() => {});
@@ -130,6 +132,21 @@ export default function Settings() {
       toast.error(e.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveSchool = async () => {
+    setSavingSchool(true);
+    try {
+      const r = await api.saveSettings({ 'school.name': form.schoolName ?? '' });
+      const name = r.data.settings.school?.name ?? '';
+      setSettings(r.data.settings);
+      setForm((f) => ({ ...f, schoolName: name }));
+      toast.success(name ? 'School name saved — it now heads the Excel report' : 'School name cleared');
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setSavingSchool(false);
     }
   };
 
@@ -204,9 +221,36 @@ export default function Settings() {
   };
 
   const field = (key) => schema.find((f) => f.key === key);
+  const schoolField = field('school.name');
+  const schoolLocked = schoolField?.editable === false;
+  const schoolChanged = (form.schoolName ?? '').trim() !== (settings?.school?.name ?? '');
 
   return (
     <div className="anim-in mx-auto grid max-w-4xl grid-cols-1 gap-4">
+      {/* ── school ──────────────────────────────────── */}
+      <Card title="School" subtitle="The name printed at the top of the Excel attendance report." icon={School}
+        right={
+          <button className="btn btn-primary" onClick={saveSchool} disabled={savingSchool || schoolLocked || !schoolChanged}>
+            {savingSchool ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save
+          </button>
+        }
+      >
+        <label className="block">
+          <span className="mb-1 block text-[11.5px] font-semibold uppercase tracking-wide text-slate-500">School name</span>
+          <input
+            className="input" maxLength={schoolField?.maxLength || 120} placeholder="e.g. Sunrise Secondary School"
+            value={form.schoolName ?? ''} disabled={schoolLocked}
+            onChange={(e) => setForm((f) => ({ ...f, schoolName: e.target.value }))}
+            onKeyDown={(e) => { if (e.key === 'Enter' && schoolChanged && !schoolLocked && !savingSchool) saveSchool(); }}
+          />
+        </label>
+        <p className="text-[11.5px] leading-relaxed text-slate-500">
+          {schoolLocked
+            ? <>This name is fixed by the <span className="font-mono">ATT_SCHOOL_NAME</span> setting of this computer.</>
+            : 'Used as the first line of the Excel report on the Reports page. Leave it empty to print “Attendance report” instead.'}
+        </p>
+      </Card>
+
       {/* ── sync engine ─────────────────────────────── */}
       <Card title="Sync engine" subtitle="How often this computer pulls punches from the terminal." icon={RefreshCw}
         right={

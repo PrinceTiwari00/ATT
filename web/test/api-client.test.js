@@ -58,3 +58,16 @@ test('Comm Key changes POST the selected value and terminal-write choice', async
     writeToDevice: false,
   });
 });
+
+test('report calls send the exact From → To range, and the BS-month call is unchanged', async () => {
+  calls.length = 0;
+
+  await api.rangeReport('2026-04-15', '2026-04-24');
+  await api.reportRecords('2026-04-15', '2026-04-24');
+  await api.monthlyReport(2083, 1);
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, '/api/reports/monthly?from=2026-04-15&to=2026-04-24');
+  assert.equal(calls[1].url, '/api/reports/records?from=2026-04-15&to=2026-04-24');
+  assert.equal(calls[2].url, '/api/reports/monthly?bsYear=2083&bsMonth=1');
+});

@@ -63,6 +63,9 @@ const FIELDS = [
   { key: 'security.appPassword', env: 'APP_PASSWORD', type: 'string', secret: true, optional: true, label: 'App password' },
   { key: 'security.appTokenSalt', env: 'APP_TOKEN_SALT', type: 'string', secret: true, optional: true, label: 'Token salt' },
 
+  // Identity — printed at the top of the Excel attendance report
+  { key: 'school.name', env: 'ATT_SCHOOL_NAME', type: 'string', optional: true, maxLength: 120, label: 'School name' },
+
   // Desktop app behaviour (read by the Electron shell through the API)
   { key: 'desktop.autostart', env: 'ATT_AUTOSTART', type: 'bool', def: true, label: 'Start with Windows' },
   { key: 'desktop.closeToTray', env: 'ATT_CLOSE_TO_TRAY', type: 'bool', def: true, label: 'Keep running when the window closes' },
@@ -191,7 +194,8 @@ function coerce(field, raw) {
     default: {
       const s = String(raw).trim();
       if (!field.optional && s === '') throw new SettingsError(`${field.key} must not be empty`);
-      if (s.length > 512) throw new SettingsError(`${field.key} is too long`);
+      const limit = field.maxLength || 512;
+      if (s.length > limit) throw new SettingsError(`${field.key} is too long (at most ${limit} characters)`);
       return s;
     }
   }
@@ -311,6 +315,7 @@ function describeSchema() {
       values: f.values,
       min: f.min,
       max: f.max,
+      maxLength: f.maxLength,
       default: f.def,
       secret: Boolean(f.secret),
       persisted: !environmentLocked,
@@ -359,7 +364,10 @@ function saveSettings(patch) {
         `${key} is fixed by the ${field.env} environment variable on this host and cannot be changed from the UI`
       );
     }
-    if (field.secret && (raw === '' || raw === null)) {
+    // An empty value removes an optional setting (secrets: '' or null; plain
+    // text: also blank, so a box holding only spaces clears the school name).
+    const clearing = raw === '' || raw === null || (!field.secret && typeof raw === 'string' && raw.trim() === '');
+    if ((field.secret || field.optional) && clearing) {
       setPath(stored, key, undefined);
       delete process.env[field.env];
       ownedEnv.delete(field.env);
